@@ -9,7 +9,6 @@
 
 # Personal experiment scripts and their helper
 /pre_package_charge.R
-/support_functions.R
 /test.R
 /test_ad_hoc_models.R
 /test_ad_hoc_models2.R
