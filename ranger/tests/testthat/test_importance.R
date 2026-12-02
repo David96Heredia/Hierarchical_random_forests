@@ -27,8 +27,14 @@ rg.perm.regr <- ranger(Sepal.Length ~ ., data = iris,
                        num.trees = 5, importance = "permutation")
 rg.scale.perm.regr <- ranger(Sepal.Length ~ ., data = iris, 
                              num.trees = 5, importance = "permutation", scale.permutation.importance = TRUE)
+set.seed(124)
+sobol_data <- data.frame(signal = rnorm(120), noise = rnorm(120))
+sobol_data$y <- sobol_data$signal + rnorm(120, sd = 0.1)
+rg.sobol.regr <- ranger(y ~ ., data = sobol_data, num.trees = 20,
+                        importance = "sobolMDA", seed = 125)
 
 ## Survival
+library(survival)
 rg.perm.surv <- ranger(Surv(time, status) ~ ., data = veteran, 
                        num.trees = 5, importance = "permutation")
 rg.scale.perm.surv <- ranger(Surv(time, status) ~ ., data = veteran, 
@@ -52,6 +58,9 @@ test_that("importance measures work, regression", {
   expect_is(rg.imp.regr$variable.importance, "numeric")
   expect_is(rg.perm.regr$variable.importance, "numeric")
   expect_is(rg.scale.perm.regr$variable.importance, "numeric")
+  expect_named(rg.sobol.regr$variable.importance, c("signal", "noise"))
+  expect_true(all(is.finite(rg.sobol.regr$variable.importance)))
+  expect_gt(rg.sobol.regr$variable.importance[["signal"]], 0)
 })
 
 test_that("importance measures work, survival", {

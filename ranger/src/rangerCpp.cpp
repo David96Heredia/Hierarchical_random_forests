@@ -253,7 +253,20 @@ Rcpp::List rangerCpp(uint treetype, Rcpp::NumericMatrix& input_x, Rcpp::NumericM
       result.push_back(forest->getMtry(), "mtry");
       result.push_back(forest->getMinNodeSize(), "min.node.size");
       if (importance_mode != IMP_NONE) {
-        result.push_back(forest->getVariableImportance(), "variable.importance");
+        if (importance_mode == IMP_SOBOL_MDA || importance_mode == IMP_HIERARCHICAL_SOBOL_MDA ||
+            importance_mode == IMP_SOBOL_MDA_OOB_IMPUTED) {
+          if (importance_mode == IMP_SOBOL_MDA_OOB_IMPUTED) {
+            result.push_back(forest->computeProjectedMDA(false, false),
+                "variable.importance.baseline");
+            result.push_back(forest->computeProjectedMDA(false, true),
+                "variable.importance");
+          } else {
+            result.push_back(forest->computeProjectedMDA(
+                importance_mode == IMP_HIERARCHICAL_SOBOL_MDA, false), "variable.importance");
+          }
+        } else {
+          result.push_back(forest->getVariableImportance(), "variable.importance");
+        }
         if (importance_mode == IMP_PERM_CASEWISE) {
           result.push_back(forest->getVariableImportanceCasewise(), "variable.importance.local");
         }

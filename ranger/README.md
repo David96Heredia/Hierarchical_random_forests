@@ -28,12 +28,27 @@ When a node contains more than one activation value, the activation variable
 and predictors shared by all activation values in that node are eligible for
 splitting. Once a node contains one activation value, only the predictors
 assigned to that value are eligible. Ordinary tree stopping rules apply at
-every node, and activation splits can separate any subset of the levels.
+every node, and activation splits can separate any subset of the levels. When
+`mtry` is left at its default, it is recalculated at each hierarchical node
+using the usual task-specific square-root rule for the eligible predictors;
+an explicitly supplied `mtry` remains fixed and is capped by the number
+eligible there.
 
 The activation variable must be categorical, must have no missing values, and
-must not also appear in a hierarchical predictor group. In hierarchical mode,
-impurity importance and `node.stats` are not available; permutation importance
-can be used. See `?ranger` for the full argument details and limitations.
+must not also appear in a hierarchical predictor group. Permutation importance
+remains available. For regression, `importance = "sobolMDA"` computes
+classical projected importance by branching at splits on the target variable.
+It is available for hierarchical and non-hierarchical forests.
+`importance = "hierarchical_sobolMDA"` additionally branches at predictors
+missing for each OOB observation and falls back to broader projected regions
+when needed. Both projected modes require `oob.error = TRUE`; neither changes
+permutation MDA. See `?ranger` for the full argument details and limitations.
+`importance = "sobolMDA_oob_imputed"` requires `activation.var` and resamples
+missing predictor values from observed training values for each tree's projected
+activation-variable regions. Only OOB observations contribute to the score.
+This affects the projected score only; tree growth and ordinary OOB predictions
+are unchanged. The result also includes `variable.importance.baseline`, the
+projected scores from the same forest without this imputation.
 
 ## Install from source
 

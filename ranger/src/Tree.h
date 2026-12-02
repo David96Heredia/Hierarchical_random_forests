@@ -42,7 +42,8 @@ public:
       std::vector<double>* sample_fraction, double alpha, double minprop, double poisson_tau, bool holdout, uint num_random_splits,
       uint max_depth, std::vector<double>* regularization_factor, bool regularization_usedepth,
       std::vector<bool>* split_varIDs_used, bool save_node_stats,
-      size_t activation_variable_id, const std::vector<std::vector<size_t>>* hierarchical_variable_groups);
+      size_t activation_variable_id, const std::vector<std::vector<size_t>>* hierarchical_variable_groups,
+      bool mtry_was_default, bool mtry_default_round_up);
 
   virtual void allocateMemory() = 0;
 
@@ -52,6 +53,8 @@ public:
 
   void computePermutationImportance(std::vector<double>& forest_importance, std::vector<double>& forest_variance,
       std::vector<double>& forest_importance_casewise);
+  std::vector<std::vector<double>> predictProjectedTree(bool hierarchical_projection,
+      bool impute_activation_projection);
 
   void appendToFile(std::ofstream& file);
   virtual void appendToFileInternal(std::ofstream& file) = 0;
@@ -93,6 +96,7 @@ protected:
 
   bool splitNode(size_t nodeID);
   virtual bool splitNodeInternal(size_t nodeID, std::vector<size_t>& possible_split_varIDs) = 0;
+  size_t getChildID(size_t sampleID, size_t nodeID, size_t split_varID) const;
 
   void createEmptyNode();
   virtual void createEmptyNodeInternal() = 0;
@@ -255,6 +259,8 @@ protected:
 
   size_t activation_variable_id;
   const std::vector<std::vector<size_t>>* hierarchical_variable_groups;
+  bool mtry_was_default;
+  bool mtry_default_round_up;
   bool hierarchical_activation_split;
   std::vector<uint>* default_min_node_size;
   std::vector<uint>* default_min_bucket;

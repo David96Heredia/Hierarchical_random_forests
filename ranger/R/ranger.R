@@ -92,6 +92,8 @@
 ##' Hierarchical models can be requested with \code{activation.var} and \code{hierarchical.variable.groups}.
 ##' The activation variable must be categorical and have no missing values. At a node containing multiple activation values, the activation variable and predictors shared by all those values are eligible for splitting. Once a node contains one activation value, only the predictors assigned to that value are eligible. The usual tree stopping rules apply at every node.
 ##' Activation splits use the standard response-based split criterion and can separate any subset of the activation levels. Impurity importance and \code{node.stats} are available in hierarchical mode.
+##' When \code{mtry} is left at its default, its value is recalculated at each hierarchical node using the usual task-specific square-root rule applied to the eligible predictors. An explicitly supplied \code{mtry} remains fixed and is capped by the number of eligible predictors.
+##' Projected Sobol-MDA branches at splits on the target variable only. It is available for regression forests with or without hierarchical variables and requires OOB error computation. The \code{"hierarchical_sobolMDA"} mode additionally branches at predictors missing for each OOB observation and falls back to broader projected regions when needed. The \code{"sobolMDA_oob_imputed"} mode requires \code{activation.var}; for its projected activation-variable score, missing predictor values are independently resampled from observed training values for each tree's projected regions, while only OOB observations contribute to the score. It also returns \code{variable.importance.baseline}, the projected scores from the same forest without this imputation.
 ##'
 ##' For a large number of variables and data frames as input data the formula interface can be slow or impossible  to use.
 ##' Alternatively \code{dependent.variable.name} (and \code{status.variable.name} for survival) or \code{x} and \code{y} can be used.
@@ -114,7 +116,7 @@
 ##' @param data Training data of class \code{data.frame}, \code{matrix}, \code{dgCMatrix} (Matrix) or \code{gwaa.data} (GenABEL).
 ##' @param num.trees Number of trees.
 ##' @param mtry Number of variables to possibly split at in each node. Default is the (rounded down) square root of the number variables. Alternatively, a single argument function returning an integer, given the number of independent variables.
-##' @param importance Variable importance mode, one of 'none', 'impurity', 'impurity_corrected', 'permutation'. The 'impurity' measure is the Gini index for classification, the variance of the responses for regression and the sum of test statistics (see \code{splitrule}) for survival. 
+##' @param importance Variable importance mode: 'none', 'impurity', 'impurity_corrected', 'permutation', 'sobolMDA', 'hierarchical_sobolMDA', or 'sobolMDA_oob_imputed'. Projected MDA modes are for regression; \code{"hierarchical_sobolMDA"} and \code{"sobolMDA_oob_imputed"} require \code{activation.var}.
 ##' @param write.forest Save \code{ranger.forest} object, required for prediction. Set to \code{FALSE} to reduce memory usage if no prediction intended.
 ##' @param probability Grow a probability forest as in Malley et al. (2012). 
 ##' @param min.node.size Minimal node size to split at. Default 1 for classification, 5 for regression, 3 for survival, and 10 for probability. For classification, this can be a vector of class-specific values. 
@@ -777,8 +779,30 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     } else {
       importance.mode <- 3
     }
+  } else if (importance == "sobolMDA") {
+    importance.mode <- 7
+  } else if (importance == "hierarchical_sobolMDA") {
+    importance.mode <- 8
+  } else if (importance == "sobolMDA_oob_imputed") {
+    importance.mode <- 9
   } else {
     stop("Error: Unknown importance mode.")
+  }
+
+  if (importance.mode %in% c(7, 8, 9)) {
+    if (treetype != 3) {
+      stop("Error: Projected MDA importance modes are only available for regression.")
+    }
+    if (!oob.error) {
+      stop("Error: Projected MDA importance modes require oob.error = TRUE.")
+    }
+    if (local.importance || scale.permutation.importance) {
+      stop("Error: Projected MDA does not support local or scaled permutation importance.")
+    }
+    if (importance.mode %in% c(8, 9) && is.null(activation.var)) {
+      mode_name <- if (importance.mode == 8) "hierarchical_sobolMDA" else "sobolMDA_oob_imputed"
+      stop("Error: '", mode_name, "' requires activation.var.")
+    }
   }
   
   ## Case weights: NULL for no weights or all weights equal
@@ -1126,10 +1150,17 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
   if (length(result) == 0) {
     stop("User interrupt or internal error.")
   }
+  if (importance.mode == 9 &&
+      (is.null(result$variable.importance) || is.null(result$variable.importance.baseline))) {
+    stop("Could not compute OOB-imputed projected MDA; check that each missing predictor has observed training values.")
+  }
   
   ## Prepare results
   if (importance.mode != 0) {
     names(result$variable.importance) <- all.independent.variable.names
+    if (importance.mode == 9) {
+      names(result$variable.importance.baseline) <- all.independent.variable.names
+    }
     
     if (importance.mode == 6) {
       # process casewise vimp

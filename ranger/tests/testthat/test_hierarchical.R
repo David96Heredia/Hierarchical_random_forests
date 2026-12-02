@@ -28,6 +28,39 @@ test_that("mixed activation nodes can split on shared predictors", {
   expect_true(any(root.ids == shared.id))
 })
 
+test_that("default mtry is recalculated from eligible variables at each node", {
+  set.seed(12)
+  n <- 300
+  dat <- data.frame(
+    Z = factor(rep(c("A", "B"), length.out = n)),
+    signal = rnorm(n),
+    noise1 = rnorm(n),
+    noise2 = rnorm(n),
+    noise3 = rnorm(n)
+  )
+  dat$y <- dat$signal
+  for (i in seq_len(40)) {
+    dat[[paste0("irrelevant", i)]] <- rnorm(n)
+  }
+
+  rf <- ranger(
+    y ~ ., data = dat, num.trees = 250, replace = FALSE,
+    sample.fraction = 1,
+    activation.var = "Z",
+    hierarchical.variable.groups = list(
+      A = c("signal", "noise1", "noise2", "noise3"),
+      B = c("signal", "noise1", "noise2", "noise3")
+    ),
+    verbose = FALSE
+  )
+
+  root.ids <- vapply(rf$forest$split.varIDs, `[`, numeric(1), 1)
+  root.names <- rf$forest$independent.variable.names[root.ids + 1L]
+  signal.root.proportion <- mean(root.names == "signal")
+  expect_gt(signal.root.proportion, 0.25)
+  expect_lt(signal.root.proportion, 0.55)
+})
+
 test_that("only branch-assigned variables are eligible after activation", {
   set.seed(11)
   n <- 200
@@ -95,6 +128,122 @@ test_that("ordinary stopping rules apply at mixed activation nodes", {
   )
 
   expect_length(rf$forest$split.varIDs[[1]], 1)
+})
+
+test_that("classical projected MDA works with hierarchical predictors", {
+  set.seed(13)
+  n <- 180
+  Z <- factor(sample(c("A", "B"), n, replace = TRUE), levels = c("A", "B"))
+  xA <- rnorm(n)
+  xB <- rnorm(n)
+  shared <- rnorm(n)
+  y <- ifelse(Z == "A", xA, xB) + 0.5 * shared + rnorm(n, sd = 0.2)
+  dat <- data.frame(Z, xA, xB, shared, y)
+  dat$xA[dat$Z == "B"] <- NA
+  dat$xB[dat$Z == "A"] <- NA
+
+  rf <- ranger(
+    y ~ ., data = dat, num.trees = 20,
+    activation.var = "Z",
+    hierarchical.variable.groups = list(
+      A = c("xA", "shared"),
+      B = c("xB", "shared")
+    ),
+    always.split.variables = "Z",
+    importance = "sobolMDA",
+    seed = 14, num.threads = 1, verbose = FALSE
+  )
+  rf_alias <- ranger(
+    y ~ ., data = dat, num.trees = 20,
+    activation.var = "Z",
+    hierarchical.variable.groups = list(
+      A = c("xA", "shared"),
+      B = c("xB", "shared")
+    ),
+    always.split.variables = "Z",
+    importance = "hierarchical_sobolMDA",
+    seed = 14, num.threads = 1, verbose = FALSE
+  )
+
+  expect_named(rf$variable.importance, c("Z", "xA", "xB", "shared"))
+  expect_true(all(is.finite(rf$variable.importance)))
+  expect_gt(rf$variable.importance[["xA"]], 0)
+  expect_gt(rf$variable.importance[["xB"]], 0)
+  expect_true(all(is.finite(rf_alias$variable.importance)))
+  expect_false(isTRUE(all.equal(rf$variable.importance, rf_alias$variable.importance)))
+})
+
+test_that("classical projected MDA follows one projected variable at a time", {
+  set.seed(91)
+  n <- 120
+  Z <- factor(sample(c("A", "B"), n, replace = TRUE), levels = c("A", "B"))
+  xA <- runif(n)
+  xB <- runif(n)
+  y <- ifelse(Z == "A", 2 * (xA > 0.5), -3 * (xB > 0.5)) + rnorm(n, sd = 0.1)
+  dat <- data.frame(Z, xA, xB, y)
+  dat$xA[Z == "B"] <- NA
+  dat$xB[Z == "A"] <- NA
+
+  rf <- ranger(
+    y ~ ., data = dat, num.trees = 10, mtry = 1, min.node.size = 1,
+    activation.var = "Z", always.split.variables = "Z",
+    hierarchical.variable.groups = list(A = "xA", B = "xB"),
+    importance = "sobolMDA",
+    seed = 92, num.threads = 1, verbose = FALSE
+  )
+
+  expect_named(rf$variable.importance, c("Z", "xA", "xB"))
+  expect_true(all(is.finite(rf$variable.importance)))
+})
+
+test_that("OOB-imputed projected MDA only changes the activation score", {
+  set.seed(93)
+  n <- 120
+  Z <- factor(sample(c("A", "B"), n, replace = TRUE), levels = c("A", "B"))
+  xA <- rnorm(n)
+  xB <- rnorm(n)
+  y <- ifelse(Z == "A", 2 * xA, -3 * xB) + rnorm(n, sd = 0.1)
+  dat <- data.frame(Z, xA, xB, y)
+  dat$xA[Z == "B"] <- NA
+  dat$xB[Z == "A"] <- NA
+
+  common_args <- list(
+    formula = y ~ ., data = dat, num.trees = 20, mtry = 1,
+    activation.var = "Z", always.split.variables = "Z",
+    hierarchical.variable.groups = list(A = "xA", B = "xB"),
+    seed = 94, num.threads = 1, verbose = FALSE
+  )
+  standard_fit <- do.call(ranger, c(common_args, list(importance = "sobolMDA")))
+  imputed_fit <- do.call(
+    ranger, c(common_args, list(importance = "sobolMDA_oob_imputed"))
+  )
+
+  expect_true(all(is.finite(imputed_fit$variable.importance)))
+  expect_equal(
+    standard_fit$variable.importance,
+    imputed_fit$variable.importance.baseline
+  )
+  expect_false(isTRUE(all.equal(
+    standard_fit$variable.importance[["Z"]],
+    imputed_fit$variable.importance[["Z"]]
+  )))
+  expect_equal(
+    standard_fit$variable.importance[c("xA", "xB")],
+    imputed_fit$variable.importance[c("xA", "xB")]
+  )
+})
+
+test_that("projected MDA modes validate their model requirements", {
+  dat <- data.frame(x = rnorm(40), y = rnorm(40))
+  expect_error(ranger(y ~ ., dat, importance = "sobolMDA", oob.error = FALSE),
+               "require oob.error")
+  expect_error(ranger(y ~ ., dat, importance = "hierarchical_sobolMDA"),
+               "requires activation.var")
+  expect_error(ranger(y ~ ., dat, importance = "sobolMDA_oob_imputed"),
+               "requires activation.var")
+  expect_error(ranger(
+    Species ~ ., iris, importance = "sobolMDA"
+  ), "only available for regression")
 })
 
 test_that("hierarchical mode validates activation groups and prediction values", {

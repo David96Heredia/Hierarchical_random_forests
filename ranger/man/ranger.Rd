@@ -62,7 +62,7 @@ ranger(
 
 \item{mtry}{Number of variables to possibly split at in each node. Default is the (rounded down) square root of the number variables. Alternatively, a single argument function returning an integer, given the number of independent variables.}
 
-\item{importance}{Variable importance mode, one of 'none', 'impurity', 'impurity_corrected', 'permutation'. The 'impurity' measure is the Gini index for classification, the variance of the responses for regression and the sum of test statistics (see \code{splitrule}) for survival.}
+\item{importance}{Variable importance mode: 'none', 'impurity', 'impurity_corrected', 'permutation', 'sobolMDA', 'hierarchical_sobolMDA', or 'sobolMDA_oob_imputed'. Projected MDA modes are for regression; \code{"hierarchical_sobolMDA"} and \code{"sobolMDA_oob_imputed"} require \code{activation.var}.}
 
 \item{write.forest}{Save \code{ranger.forest} object, required for prediction. Set to \code{FALSE} to reduce memory usage if no prediction intended.}
 
@@ -241,6 +241,8 @@ For prediction, this direction is saved as the "default" direction. If a missing
 Hierarchical models can be requested with \code{activation.var} and \code{hierarchical.variable.groups}.
 The activation variable must be categorical and have no missing values. At a node containing multiple activation values, the activation variable and predictors shared by all those values are eligible for splitting. Once a node contains one activation value, only the predictors assigned to that value are eligible. The usual tree stopping rules apply at every node.
 Activation splits use the standard response-based split criterion and can separate any subset of the activation levels. Impurity importance and \code{node.stats} are available in hierarchical mode.
+When \code{mtry} is left at its default, its value is recalculated at each hierarchical node using the usual task-specific square-root rule applied to the eligible predictors. An explicitly supplied \code{mtry} remains fixed and is capped by the number of eligible predictors.
+Projected Sobol-MDA branches at splits on the target variable only. It is available for regression forests with or without hierarchical variables and requires OOB error computation. The \code{"hierarchical_sobolMDA"} mode additionally branches at predictors missing for each OOB observation and falls back to broader projected regions when needed. The \code{"sobolMDA_oob_imputed"} mode requires \code{activation.var}; for its projected activation-variable score, missing predictor values are independently resampled from observed training values for each tree's projected regions, while only OOB observations contribute to the score. It also returns \code{variable.importance.baseline}, the projected scores from the same forest without this imputation.
 
 For a large number of variables and data frames as input data the formula interface can be slow or impossible to use.
 Alternatively \code{dependent.variable.name} (and \code{status.variable.name} for survival) or \code{x} and \code{y} can be used.

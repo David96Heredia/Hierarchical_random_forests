@@ -93,6 +93,7 @@ void ForestSurvival::initInternal() {
 
   // If mtry not set, use floored square root of number of independent variables.
   if (mtry == 0) {
+    mtry_default_round_up = true;
     unsigned long temp = ceil(sqrt((double) num_independent_variables));
     mtry = std::max((unsigned long) 1, temp);
   }

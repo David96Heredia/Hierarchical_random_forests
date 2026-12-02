@@ -28,7 +28,7 @@
 namespace ranger {
 
 Forest::Forest() :
-    verbose_out(0), num_trees(DEFAULT_NUM_TREE), mtry(0), min_node_size({0}), min_bucket({0}), num_independent_variables(0), seed(0), num_samples(
+    verbose_out(0), num_trees(DEFAULT_NUM_TREE), mtry(0), mtry_was_default(false), mtry_default_round_up(false), min_node_size({0}), min_bucket({0}), num_independent_variables(0), seed(0), num_samples(
         0), prediction_mode(false), memory_mode(MEM_DOUBLE), sample_with_replacement(true), memory_saving_splitting(
         false), splitrule(DEFAULT_SPLITRULE), predict_all(false), keep_inbag(false), sample_fraction( { 1 }), holdout(
         false), prediction_type(DEFAULT_PREDICTIONTYPE), num_random_splits(DEFAULT_NUM_RANDOM_SPLITS), max_depth(
@@ -209,6 +209,8 @@ void Forest::init(std::unique_ptr<Data> input_data, uint mtry, std::string outpu
 
   // Set member variables
   this->num_trees = num_trees;
+  this->mtry_was_default = (mtry == 0);
+  this->mtry_default_round_up = false;
   this->mtry = mtry;
   this->seed = seed;
   this->output_prefix = output_prefix;
@@ -482,7 +484,7 @@ void Forest::grow() {
         importance_mode, &min_node_size, &min_bucket, sample_with_replacement, memory_saving_splitting, splitrule, &case_weights,
         tree_manual_inbag, keep_inbag, &sample_fraction, alpha, minprop, poisson_tau, holdout, num_random_splits, max_depth,
         &regularization_factor, regularization_usedepth, &split_varIDs_used, save_node_stats,
-        activation_variable_id, &hierarchical_variable_groups);
+        activation_variable_id, &hierarchical_variable_groups, mtry_was_default, mtry_default_round_up);
   }
 
   // Init variable importance
@@ -690,6 +692,69 @@ void Forest::computePermutationImportance() {
       variable_importance_casewise[i] /= num_trees;
     }
   }
+}
+
+std::vector<double> Forest::computeProjectedMDA(bool hierarchical_projection,
+    bool impute_activation_projection) {
+  if (!std::isfinite(overall_prediction_error)) { /*Overall_prediction error is the OOB error*/
+    throw std::runtime_error("Projected importance requires OOB prediction error."); /*Recall that SobolMDA compares projected OOB error vs this one*/
+  }
+
+  std::vector<std::vector<double>> prediction_sums(num_independent_variables,
+      std::vector<double>(num_samples, 0));
+  std::vector<std::vector<size_t>> prediction_counts(num_independent_variables,
+      std::vector<size_t>(num_samples, 0));
+
+  for (const auto& tree : trees) {
+    const std::vector<std::vector<double>> tree_predictions =
+        tree->predictProjectedTree(hierarchical_projection, impute_activation_projection);
+    for (size_t variableID = 0; variableID < num_independent_variables; ++variableID) {
+      for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+        if (!std::isnan(tree_predictions[variableID][sampleID])) { /*This will be NAN if I do not want such observations (the ones out of the OOB)*/
+          prediction_sums[variableID][sampleID] += tree_predictions[variableID][sampleID];
+          ++prediction_counts[variableID][sampleID];
+        }
+      }
+    }
+  }
+
+  double response_mean = 0;
+  for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+    response_mean += data->get_y(sampleID, 0);
+  }
+  response_mean /= static_cast<double>(num_samples);
+
+  double response_variance = 0;
+  for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+    const double difference = data->get_y(sampleID, 0) - response_mean;
+    response_variance += difference * difference;
+  }
+  response_variance /= static_cast<double>(num_samples - 1);
+  if (!(response_variance > 0) || !std::isfinite(response_variance)) {
+    throw std::runtime_error("Projected importance requires a non-constant response.");
+  }
+
+  std::vector<double> importance(num_independent_variables, 0);
+  for (size_t variableID = 0; variableID < num_independent_variables; ++variableID) {
+    double squared_error = 0;
+    size_t num_predictions = 0;
+    for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+      if (prediction_counts[variableID][sampleID] == 0) {
+        continue;
+      }
+      const double prediction = prediction_sums[variableID][sampleID] /
+          static_cast<double>(prediction_counts[variableID][sampleID]);
+      const double difference = data->get_y(sampleID, 0) - prediction;
+      squared_error += difference * difference;
+      ++num_predictions;
+    }
+    if (num_predictions == 0) {
+      throw std::runtime_error("No OOB projected predictions were available.");
+    }
+    const double projected_error = squared_error / static_cast<double>(num_predictions);
+    importance[variableID] = (projected_error - overall_prediction_error) / response_variance;
+  }
+  return importance;
 }
 
 void Forest::growTreesInThread(uint thread_idx, std::vector<double>* variable_importance) {

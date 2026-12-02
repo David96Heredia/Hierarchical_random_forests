@@ -11,7 +11,9 @@
 
 #include <iterator>
 #include <limits>
+#include <map>
 #include <set>
+#include <cmath>
 
 #include "Tree.h"
 #include "utility.h"
@@ -26,7 +28,7 @@ Tree::Tree() :
         true), sample_fraction(0), memory_saving_splitting(false), splitrule(DEFAULT_SPLITRULE), alpha(DEFAULT_ALPHA), minprop(
         DEFAULT_MINPROP), poisson_tau(DEFAULT_POISSON_TAU), num_random_splits(DEFAULT_NUM_RANDOM_SPLITS), max_depth(DEFAULT_MAXDEPTH), depth(0), last_left_nodeID(
         0), activation_variable_id(std::numeric_limits<size_t>::max()), hierarchical_variable_groups(0),
-        hierarchical_activation_split(false), default_min_node_size(0), default_min_bucket(0),
+        mtry_was_default(false), mtry_default_round_up(false), hierarchical_activation_split(false), default_min_node_size(0), default_min_bucket(0),
         default_max_depth(DEFAULT_MAXDEPTH), hierarchical_min_node_size(1, 0), hierarchical_min_bucket(1, 1) {
 }
 
@@ -40,7 +42,7 @@ Tree::Tree(std::vector<std::vector<size_t>>& child_nodeIDs, std::vector<size_t>&
         0), memory_saving_splitting(false), splitrule(DEFAULT_SPLITRULE), alpha(DEFAULT_ALPHA), minprop(
         DEFAULT_MINPROP), poisson_tau(DEFAULT_POISSON_TAU), num_random_splits(DEFAULT_NUM_RANDOM_SPLITS), max_depth(DEFAULT_MAXDEPTH), depth(0), last_left_nodeID(
         0), activation_variable_id(std::numeric_limits<size_t>::max()), hierarchical_variable_groups(0),
-        hierarchical_activation_split(false), default_min_node_size(0), default_min_bucket(0),
+        mtry_was_default(false), mtry_default_round_up(false), hierarchical_activation_split(false), default_min_node_size(0), default_min_bucket(0),
         default_max_depth(DEFAULT_MAXDEPTH), hierarchical_min_node_size(1, 0), hierarchical_min_bucket(1, 1) {
 }
 
@@ -50,7 +52,8 @@ void Tree::init(const Data* data, uint mtry, size_t num_samples, uint seed, std:
     std::vector<size_t>* manual_inbag, bool keep_inbag, std::vector<double>* sample_fraction, double alpha,
     double minprop, double poisson_tau, bool holdout, uint num_random_splits, uint max_depth, std::vector<double>* regularization_factor,
     bool regularization_usedepth, std::vector<bool>* split_varIDs_used, bool save_node_stats,
-    size_t activation_variable_id, const std::vector<std::vector<size_t>>* hierarchical_variable_groups) {
+    size_t activation_variable_id, const std::vector<std::vector<size_t>>* hierarchical_variable_groups,
+    bool mtry_was_default, bool mtry_default_round_up) {
 
   this->data = data;
   this->mtry = mtry;
@@ -94,6 +97,8 @@ void Tree::init(const Data* data, uint mtry, size_t num_samples, uint seed, std:
   this->split_varIDs_used = split_varIDs_used;
   this->activation_variable_id = activation_variable_id;
   this->hierarchical_variable_groups = hierarchical_variable_groups;
+  this->mtry_was_default = mtry_was_default;
+  this->mtry_default_round_up = mtry_default_round_up;
 
   // Regularization
   if (regularization_factor->size() > 0) {
@@ -157,8 +162,11 @@ void Tree::grow(std::vector<double>* variable_importance) {
     ++i;
   }
 
-  // Delete sampleID vector to save memory
-  sampleIDs.clear();
+  if (importance_mode != IMP_SOBOL_MDA && importance_mode != IMP_HIERARCHICAL_SOBOL_MDA &&
+      importance_mode != IMP_SOBOL_MDA_OOB_IMPUTED) {
+    sampleIDs.clear();
+  }
+
   sampleIDs.shrink_to_fit();
   cleanUpInternal();
 }
@@ -390,7 +398,7 @@ bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible
       std::vector<size_t> shared_variables; /*New allowed variables, after comparing allowed_variables with the ones in the current group*/
       for (size_t variableID : allowed_variables) { /*For each allowed variable,*/
         if (std::find(group.begin(), group.end(), variableID) != group.end()) { /*check if it belongs to the current group,*/
-          shared_variables.push_back(variableID); /*ff so, it is still considered as such*/
+          shared_variables.push_back(variableID); /*If so, it is still considered as such*/
         }
       }
       allowed_variables.swap(shared_variables); /*Update the vector*/
@@ -416,6 +424,8 @@ bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible
 
   /* Deterministic variables are always considered, while the remaining
      candidates are sampled according to mtry and split-selection weights. */
+  /* Mtry changes at each iteration, as sqrt(k), where k is the number of allowed variables.
+  This is below*/
   std::vector<size_t> mandatory;
   std::vector<size_t> candidates;
   std::vector<double> candidate_weights;
@@ -433,7 +443,17 @@ bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible
     }
   }
 
-  size_t num_random_variables = std::min(static_cast<size_t>(mtry), candidates.size());
+  /*Here we recompute mtry as sqrt(k) when it was not specified otherwise*/
+  size_t node_mtry = mtry;
+  size_t num_eligible_variables = candidates.size() + mandatory.size();
+  if (mtry_was_default && num_eligible_variables > 0) {
+    double local_default = std::sqrt(static_cast<double>(num_eligible_variables));
+    node_mtry = mtry_default_round_up ? static_cast<size_t>(std::ceil(local_default)) :
+        static_cast<size_t>(std::floor(local_default));
+    node_mtry = std::max(static_cast<size_t>(1), node_mtry);
+  }
+
+  size_t num_random_variables = std::min(node_mtry, candidates.size());
   possible_split_varIDs.clear();
   possible_split_varIDs.insert(possible_split_varIDs.end(), mandatory.begin(), mandatory.end());
   if (num_random_variables > 0) {
@@ -622,6 +642,327 @@ void Tree::permuteAndPredictOobSamples(size_t permuted_varID, std::vector<size_t
     size_t nodeID = dropDownSamplePermuted(permuted_varID, oob_sampleIDs[i], permutations[i]);
     prediction_terminal_nodeIDs[i] = nodeID;
   }
+}
+
+std::vector<std::vector<double>> Tree::predictProjectedTree(bool hierarchical_projection,
+    bool impute_activation_projection) {
+  const size_t num_variables = data->getNumCols();
+  const double missing_prediction = std::numeric_limits<double>::quiet_NaN();
+
+  std::vector<std::vector<double>> imputed_projection_values;
+  if (impute_activation_projection) {
+    if (activation_variable_id >= num_variables) {
+      throw std::runtime_error("OOB-imputed projected MDA requires an activation variable.");
+    }
+
+    bool activation_variable_is_split = false;
+    for (size_t nodeID = 0; nodeID < split_varIDs.size(); ++nodeID) {
+      if ((child_nodeIDs[0][nodeID] != 0 || child_nodeIDs[1][nodeID] != 0) &&
+          split_varIDs[nodeID] == activation_variable_id) {
+        activation_variable_is_split = true;
+        break;
+      }
+    }
+    if (activation_variable_is_split) {
+      imputed_projection_values.assign(num_samples,
+          std::vector<double>(num_variables, missing_prediction));
+      for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+        for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+          imputed_projection_values[sampleID][variableID] = data->get_x(sampleID, variableID);
+        }
+      }
+
+      for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+        if (variableID == activation_variable_id) {
+          continue;
+        }
+
+        std::vector<size_t> donor_sample_ids;
+        for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+          if (!std::isnan(data->get_x(sampleID, variableID))) {
+            donor_sample_ids.push_back(sampleID);
+          }
+        }
+        bool has_missing_values = false;
+        for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+          if (std::isnan(imputed_projection_values[sampleID][variableID])) {
+            has_missing_values = true;
+            break;
+          }
+        }
+        if (!has_missing_values) {
+          continue;
+        }
+        if (donor_sample_ids.empty()) {
+          throw std::runtime_error("No observed training values are available to impute a predictor.");
+        }
+
+        std::uniform_int_distribution<size_t> donor_distribution(0, donor_sample_ids.size() - 1);
+        for (size_t sampleID = 0; sampleID < num_samples; ++sampleID) {
+          if (std::isnan(imputed_projection_values[sampleID][variableID])) {
+            const size_t donor_sampleID = donor_sample_ids[donor_distribution(random_number_generator)];
+            imputed_projection_values[sampleID][variableID] =
+                data->get_x(donor_sampleID, variableID);
+          }
+        }
+      }
+    }
+  }
+
+  auto get_projected_child_id = [&](size_t sampleID, size_t nodeID, size_t split_varID,
+      bool use_imputed_projection_value) {
+    const double value = use_imputed_projection_value ?
+        imputed_projection_values[sampleID][split_varID] : data->get_x(sampleID, split_varID);
+    if (std::isnan(value)) {
+      if (child_nodeIDs.size() > 2 && child_nodeIDs[2][nodeID] != 0) {
+        return child_nodeIDs[2][nodeID];
+      }
+      return child_nodeIDs[0][nodeID];
+    }
+    if (data->isOrderedVariable(split_varID)) {
+      return value <= split_values[nodeID] ? child_nodeIDs[0][nodeID] : child_nodeIDs[1][nodeID];
+    }
+
+    const size_t factorID = static_cast<size_t>(std::floor(value)) - 1;
+    const size_t splitID = static_cast<size_t>(std::floor(split_values[nodeID]));
+    return (splitID & (1ULL << factorID)) ? child_nodeIDs[1][nodeID] : child_nodeIDs[0][nodeID];
+  };
+
+  if (hierarchical_projection) {
+    typedef std::map<std::vector<size_t>, std::pair<double, size_t>> ProjectedCells;
+    std::vector<std::vector<double>> predictions(num_variables,
+        std::vector<double>(num_samples, missing_prediction));
+    std::map<size_t, size_t> inbag_counts_by_sample;
+    for (size_t sampleID : sampleIDs) {
+      ++inbag_counts_by_sample[sampleID];
+    }
+    if (inbag_counts_by_sample.empty()) {
+      throw std::runtime_error("Projected importance requires in-bag observations.");
+    }
+
+    for (size_t projected_varID = 0; projected_varID < num_variables; ++projected_varID) {
+      std::map<std::vector<size_t>, std::vector<size_t>> oob_samples_by_mask;
+      for (size_t sampleID : oob_sampleIDs) {
+        std::vector<size_t> ignored_variables(1, projected_varID);
+        for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+          if (std::isnan(data->get_x(sampleID, variableID))) {
+            ignored_variables.push_back(variableID);
+          }
+        }
+        std::sort(ignored_variables.begin(), ignored_variables.end());
+        ignored_variables.erase(std::unique(ignored_variables.begin(), ignored_variables.end()),
+            ignored_variables.end());
+        oob_samples_by_mask[ignored_variables].push_back(sampleID);
+      }
+
+      for (const auto& mask_and_samples : oob_samples_by_mask) {
+        const std::vector<size_t>& ignored_variables = mask_and_samples.first;
+        std::vector<ProjectedCells> inbag_cells_by_depth;
+
+        auto get_projected_frontiers = [&](size_t sampleID) {
+          std::vector<std::vector<size_t>> frontiers;
+          std::vector<size_t> current_frontier(1, 0);
+          bool has_internal_nodes = true;
+          while (has_internal_nodes) {
+            std::vector<size_t> next_frontier;
+            has_internal_nodes = false;
+            for (size_t nodeID : current_frontier) {
+              const bool is_terminal = child_nodeIDs[0][nodeID] == 0 &&
+                  child_nodeIDs[1][nodeID] == 0;
+              if (is_terminal) {
+                next_frontier.push_back(nodeID);
+                continue;
+              }
+
+              has_internal_nodes = true;
+              const size_t split_varID = split_varIDs[nodeID];
+              if (std::binary_search(ignored_variables.begin(), ignored_variables.end(),
+                  split_varID)) {
+                next_frontier.push_back(child_nodeIDs[0][nodeID]);
+                next_frontier.push_back(child_nodeIDs[1][nodeID]);
+              } else {
+                next_frontier.push_back(getChildID(sampleID, nodeID, split_varID));
+              }
+            }
+            std::sort(next_frontier.begin(), next_frontier.end());
+            next_frontier.erase(std::unique(next_frontier.begin(), next_frontier.end()),
+                next_frontier.end());
+            frontiers.push_back(next_frontier);
+            current_frontier.swap(next_frontier);
+          }
+          return frontiers;
+        };
+
+        for (const auto& sample_and_count : inbag_counts_by_sample) {
+          const std::vector<std::vector<size_t>> frontiers =
+              get_projected_frontiers(sample_and_count.first);
+          for (size_t depth = 0; depth < frontiers.size(); ++depth) {
+            if (inbag_cells_by_depth.size() <= depth) {
+              inbag_cells_by_depth.resize(depth + 1);
+            }
+            std::pair<double, size_t>& cell = inbag_cells_by_depth[depth][frontiers[depth]];
+            cell.first += data->get_y(sample_and_count.first, 0) * sample_and_count.second;
+            cell.second += sample_and_count.second;
+          }
+        }
+
+        for (size_t sampleID : mask_and_samples.second) {
+          const std::vector<std::vector<size_t>> frontiers = get_projected_frontiers(sampleID);
+          for (size_t depth = frontiers.size(); depth > 0; --depth) {
+            const size_t current_depth = depth - 1;
+            if (current_depth >= inbag_cells_by_depth.size()) {
+              continue;
+            }
+            const auto cell = inbag_cells_by_depth[current_depth].find(frontiers[current_depth]);
+            if (cell != inbag_cells_by_depth[current_depth].end() && cell->second.second > 0) {
+              predictions[projected_varID][sampleID] =
+                  cell->second.first / static_cast<double>(cell->second.second);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return predictions;
+  }
+
+  typedef std::map<std::vector<size_t>, std::vector<size_t>> ProjectedPartitions;
+  std::vector<std::vector<double>> predictions(num_variables,
+      std::vector<double>(num_samples, missing_prediction));
+  std::vector<ProjectedPartitions> inbag_partitions(num_variables);
+  std::vector<ProjectedPartitions> oob_partitions(num_variables);
+  std::map<size_t, size_t> inbag_multiplicity;
+  std::vector<size_t> unique_inbag_sample_ids;
+
+  for (size_t sampleID : sampleIDs) {
+    std::pair<std::map<size_t, size_t>::iterator, bool> inserted =
+        inbag_multiplicity.insert(std::make_pair(sampleID, 1));
+    if (!inserted.second) {
+      ++inserted.first->second;
+    } else {
+      unique_inbag_sample_ids.push_back(sampleID);
+    }
+  }
+  if (unique_inbag_sample_ids.empty()) {
+    throw std::runtime_error("Projected importance requires in-bag observations.");
+  }
+
+  for (size_t set = 0; set < 2; ++set) {
+    const bool is_inbag = set == 0;
+    const std::vector<size_t>& sample_ids = is_inbag ? unique_inbag_sample_ids : oob_sampleIDs;
+
+    for (size_t sampleID : sample_ids) {
+      std::vector<size_t> split_variables;
+      size_t original_node = 0;
+      while (child_nodeIDs[0][original_node] != 0 || child_nodeIDs[1][original_node] != 0) {
+        const size_t projected_varID = split_varIDs[original_node];
+        const size_t original_child = getChildID(sampleID, original_node, projected_varID);
+
+        if (std::find(split_variables.begin(), split_variables.end(), projected_varID) ==
+            split_variables.end()) {
+          split_variables.push_back(projected_varID);
+          std::vector<size_t> frontier(1, original_node);
+          std::vector<size_t> terminal_nodes;
+          std::vector<size_t> previous_partition = frontier;
+          bool continue_projecting = true;
+
+          while (continue_projecting) {
+            std::vector<size_t> next_frontier;
+            for (size_t nodeID : frontier) {
+              const bool is_terminal = child_nodeIDs[0][nodeID] == 0 &&
+                  child_nodeIDs[1][nodeID] == 0;
+              if (is_terminal) {
+                terminal_nodes.push_back(nodeID);
+              } else if (split_varIDs[nodeID] == projected_varID) {
+                next_frontier.push_back(child_nodeIDs[0][nodeID]);
+                next_frontier.push_back(child_nodeIDs[1][nodeID]);
+              } else {
+                const bool use_imputed_projection_value = !imputed_projection_values.empty() &&
+                    projected_varID == activation_variable_id;
+                next_frontier.push_back(get_projected_child_id(
+                    sampleID, nodeID, split_varIDs[nodeID], use_imputed_projection_value));
+              }
+            }
+
+            std::vector<size_t> partition = terminal_nodes;
+            partition.insert(partition.end(), next_frontier.begin(), next_frontier.end());
+            if (is_inbag) {
+              if (!next_frontier.empty() || frontier == std::vector<size_t>(1, 0)) {
+                inbag_partitions[projected_varID][partition].push_back(sampleID);
+              }
+              frontier.swap(next_frontier);
+              continue_projecting = !frontier.empty();
+            } else {
+              const auto matching_partition = inbag_partitions[projected_varID].find(partition);
+              if (matching_partition == inbag_partitions[projected_varID].end() ||
+                  next_frontier.empty()) {
+                oob_partitions[projected_varID][previous_partition].push_back(sampleID);
+                continue_projecting = false;
+              } else {
+                previous_partition.swap(partition);
+                frontier.swap(next_frontier);
+              }
+            }
+          }
+        }
+
+        original_node = original_child;
+      }
+
+      if (!is_inbag) {
+        for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+          if (std::find(split_variables.begin(), split_variables.end(), variableID) ==
+              split_variables.end()) {
+            predictions[variableID][sampleID] = split_values[original_node];
+          }
+        }
+      }
+    }
+  }
+
+  for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+    for (const auto& partition_and_rows : oob_partitions[variableID]) {
+      const auto inbag_partition = inbag_partitions[variableID].find(partition_and_rows.first);
+      if (inbag_partition == inbag_partitions[variableID].end()) {
+        throw std::runtime_error("No in-bag observations for a projected OOB region.");
+      }
+
+      double response_sum = 0;
+      size_t sample_count = 0;
+      for (size_t sampleID : inbag_partition->second) {
+        const size_t multiplicity = inbag_multiplicity.at(sampleID);
+        response_sum += data->get_y(sampleID, 0) * multiplicity;
+        sample_count += multiplicity;
+      }
+      if (sample_count == 0) {
+        throw std::runtime_error("No in-bag observations for a projected OOB region.");
+      }
+
+      const double response = response_sum / static_cast<double>(sample_count);
+      for (size_t sampleID : partition_and_rows.second) {
+        predictions[variableID][sampleID] = response;
+      }
+    }
+  }
+
+  return predictions;
+}
+
+size_t Tree::getChildID(size_t sampleID, size_t nodeID, size_t split_varID) const {
+  const double value = data->get_x(sampleID, split_varID);
+  if (std::isnan(value)) {
+    if (child_nodeIDs.size() > 2 && child_nodeIDs[2][nodeID] != 0) {
+      return child_nodeIDs[2][nodeID];
+    }
+    return child_nodeIDs[0][nodeID];
+  }
+  if (data->isOrderedVariable(split_varID)) {
+    return value <= split_values[nodeID] ? child_nodeIDs[0][nodeID] : child_nodeIDs[1][nodeID];
+  }
+
+  const size_t factorID = static_cast<size_t>(std::floor(value)) - 1;
+  const size_t splitID = static_cast<size_t>(std::floor(split_values[nodeID]));
+  return (splitID & (1ULL << factorID)) ? child_nodeIDs[1][nodeID] : child_nodeIDs[0][nodeID];
 }
 
 void Tree::bootstrap() {

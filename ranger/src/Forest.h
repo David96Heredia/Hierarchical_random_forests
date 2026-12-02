@@ -104,6 +104,8 @@ public:
   const std::vector<double>& getVariableImportance() const {
     return variable_importance;
   }
+  std::vector<double> computeProjectedMDA(bool hierarchical_projection,
+      bool impute_activation_projection);
   const std::vector<double>& getVariableImportanceCasewise() const {
     return variable_importance_casewise;
   }
@@ -217,6 +219,8 @@ protected:
   std::vector<std::string> dependent_variable_names; // time,status for survival
   size_t num_trees;
   uint mtry;
+  bool mtry_was_default;
+  bool mtry_default_round_up;
   std::vector<uint> min_node_size;
   std::vector<uint> min_bucket;
   size_t num_independent_variables;
