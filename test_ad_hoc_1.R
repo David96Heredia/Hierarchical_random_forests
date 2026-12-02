@@ -200,6 +200,9 @@ for (n_train in EDsizes) {
     classical_boot_fit <- fit_classical_model(
       train_boot_imp, seed = model_seed, importance = "sobolMDA"
     )
+    classical_perm_fit <- fit_classical_model(
+      train_boot_imp, seed = model_seed, importance = "permutation"
+    )
     
     # # Generated / complete data (no NAs)
     # hier_gen_fit      <- fit_hierarchical_model(train_complete, seed = model_seed)
@@ -251,10 +254,12 @@ for (n_train in EDsizes) {
       stringsAsFactors = FALSE
     ))
     
-    # var_y_train <- var(train_complete$y)
+    var_y_train <- var(train_complete$y)
     sobol_oob_list <- list(
       "Classical (boot imp., Sobol-MDA)" =
         classical_boot_fit$variable.importance[vars],
+      "Classical (boot imp., perm. MDA)" =
+        classical_perm_fit$variable.importance[vars] / (2 * var_y_train),
       # "Hierarchical (generated)"    = hier_gen_fit$variable.importance[vars] /
       #   (2 * var_y_train),
       # "Hier. projected (generated)" = hier_proj_gen_fit$variable.importance[vars],
