@@ -91,6 +91,7 @@
 ##'
 ##' Hierarchical models can be requested with \code{activation.var} and \code{hierarchical.variable.groups}.
 ##' The activation variable must be categorical and have no missing values. At a node containing multiple activation values, the activation variable and predictors shared by all those values are eligible for splitting. Once a node contains one activation value, only the predictors assigned to that value are eligible. The usual tree stopping rules apply at every node.
+##' Set \code{hierarchical.split.lookahead = TRUE} to compare candidate regression trees with four leaves at mixed-activation nodes. The usual \code{mtry} and hierarchical eligibility rules apply at each candidate split; the selected child splits are used before the tree continues growing normally. Lookahead is applied at most once along each root-to-leaf path; descendants of a successful lookahead grow greedily. If no valid four-leaf candidate is available, the usual greedy split is used. The exhaustive split search can substantially increase training time, and this option cannot be combined with regularization.
 ##' Activation splits use the standard response-based split criterion and can separate any subset of the activation levels. Impurity importance and \code{node.stats} are available in hierarchical mode.
 ##' When \code{mtry} is left at its default, its value is recalculated at each hierarchical node using the usual task-specific square-root rule applied to the eligible predictors. An explicitly supplied \code{mtry} remains fixed and is capped by the number of eligible predictors.
 ##' Projected Sobol-MDA branches at splits on the target variable only. It is available for regression forests with or without hierarchical variables and requires OOB error computation. The \code{"hierarchical_sobolMDA"} mode additionally branches at predictors missing for each OOB observation and falls back to broader projected regions when needed. The \code{"sobolMDA_oob_imputed"} mode requires \code{activation.var}; for its projected activation-variable score, missing predictor values are independently resampled from observed training values for each tree's projected regions, while only OOB observations contribute to the score. It also returns \code{variable.importance.baseline}, the projected scores from the same forest without this imputation.
@@ -160,6 +161,7 @@
 ##' @param y Response vector (dependent variable), alternative interface to data with formula or dependent.variable.name. For survival use a \code{Surv()} object or a matrix with time and status.
 ##' @param activation.var Name of a factor or character predictor that must be split by the best response-based categorical partition until each node contains a single activation value.
 ##' @param hierarchical.variable.groups Named list mapping each activation value to the predictor names allowed below that branch. Requires \code{activation.var}.
+##' @param hierarchical.split.lookahead Use two-level lookahead at nodes containing multiple activation values. Regression and hierarchical predictors are required. Lookahead is used at most once per root-to-leaf path. The search is exhaustive over candidate split points and can substantially increase training time. Not available with regularization.
 ##' @param ... Further arguments passed to or from other methods (currently ignored).
 ##' @return Object of class \code{ranger} with elements
 ##'   \item{\code{forest}}{Saved forest (If write.forest set to TRUE). Note that the variable IDs in the \code{split.varIDs} object do not necessarily represent the column number in R.}
@@ -266,7 +268,8 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
                    verbose = TRUE, node.stats = FALSE, seed = NULL, na.action = "na.learn",
                    dependent.variable.name = NULL, status.variable.name = NULL, 
                    classification = NULL, x = NULL, y = NULL, 
-                   activation.var = NULL, hierarchical.variable.groups = NULL, ...) {
+                   activation.var = NULL, hierarchical.variable.groups = NULL,
+                   hierarchical.split.lookahead = FALSE, ...) {
   
   ## Handle ... arguments
   if (length(list(...)) > 0) {
@@ -392,6 +395,12 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     }
   } else if (!is.null(hierarchical.variable.groups)) {
     stop("Error: hierarchical.variable.groups requires activation.var.")
+  }
+
+  if (!is.logical(hierarchical.split.lookahead) ||
+      length(hierarchical.split.lookahead) != 1L ||
+      is.na(hierarchical.split.lookahead)) {
+    stop("Error: hierarchical.split.lookahead must be TRUE or FALSE.")
   }
   
   ## Check missing values
@@ -973,6 +982,22 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     }
   } else {
     stop("Error: Unknown splitrule.")
+  }
+
+  if (hierarchical.split.lookahead) {
+    if (treetype != 3) {
+      stop("Error: hierarchical.split.lookahead is only available for regression.")
+    }
+    if (is.null(activation.var)) {
+      stop("Error: hierarchical.split.lookahead requires activation.var.")
+    }
+    if (splitrule != "variance") {
+      stop("Error: hierarchical.split.lookahead requires splitrule = 'variance'.")
+    }
+    if (use.regularization.factor) {
+      stop("Error: hierarchical.split.lookahead cannot be combined with regularization.factor.")
+    }
+    splitrule.num <- 9
   }
   
   ## Maxstat splitting

@@ -50,6 +50,7 @@ ranger(
   y = NULL,
   activation.var = NULL,
   hierarchical.variable.groups = NULL,
+  hierarchical.split.lookahead = FALSE,
   ...
 )
 }
@@ -147,6 +148,8 @@ If a terminal node has only 0 responses, the estimate is set to \eqn{\alpha 0 + 
 
 \item{hierarchical.variable.groups}{Named list mapping each activation value to the predictor names allowed below that branch. Requires \code{activation.var}.}
 
+\item{hierarchical.split.lookahead}{Use two-level lookahead at nodes containing multiple activation values. Regression and hierarchical predictors are required. Lookahead is used at most once per root-to-leaf path. The search is exhaustive over candidate split points and can substantially increase training time. Not available with regularization.}
+
 \item{...}{Further arguments passed to or from other methods (currently ignored).}
 }
 \value{
@@ -240,6 +243,7 @@ For prediction, this direction is saved as the "default" direction. If a missing
 
 Hierarchical models can be requested with \code{activation.var} and \code{hierarchical.variable.groups}.
 The activation variable must be categorical and have no missing values. At a node containing multiple activation values, the activation variable and predictors shared by all those values are eligible for splitting. Once a node contains one activation value, only the predictors assigned to that value are eligible. The usual tree stopping rules apply at every node.
+Set \code{hierarchical.split.lookahead = TRUE} to compare candidate regression trees with four leaves at mixed-activation nodes. The usual \code{mtry} and hierarchical eligibility rules apply at each candidate split; the selected child splits are used before the tree continues growing normally. Lookahead is applied at most once along each root-to-leaf path; descendants of a successful lookahead grow greedily. If no valid four-leaf candidate is available, the usual greedy split is used. The exhaustive split search can substantially increase training time, and this option cannot be combined with regularization.
 Activation splits use the standard response-based split criterion and can separate any subset of the activation levels. Impurity importance and \code{node.stats} are available in hierarchical mode.
 When \code{mtry} is left at its default, its value is recalculated at each hierarchical node using the usual task-specific square-root rule applied to the eligible predictors. An explicitly supplied \code{mtry} remains fixed and is capped by the number of eligible predictors.
 Projected Sobol-MDA branches at splits on the target variable only. It is available for regression forests with or without hierarchical variables and requires OOB error computation. The \code{"hierarchical_sobolMDA"} mode additionally branches at predictors missing for each OOB observation and falls back to broader projected regions when needed. The \code{"sobolMDA_oob_imputed"} mode requires \code{activation.var}; for its projected activation-variable score, missing predictor values are independently resampled from observed training values for each tree's projected regions, while only OOB observations contribute to the score. It also returns \code{variable.importance.baseline}, the projected scores from the same forest without this imputation.

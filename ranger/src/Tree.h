@@ -93,9 +93,12 @@ public:
 protected:
   void createPossibleSplitVarSubset(std::vector<size_t>& result);
   bool prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs);
+  bool prepareHierarchicalSplit(const std::vector<size_t>& node_samples,
+      std::vector<size_t>& possible_split_varIDs);
 
   bool splitNode(size_t nodeID);
   virtual bool splitNodeInternal(size_t nodeID, std::vector<size_t>& possible_split_varIDs) = 0;
+  virtual void setLookaheadChildSplits(size_t, size_t, size_t) {}
   size_t getChildID(size_t sampleID, size_t nodeID, size_t split_varID) const;
 
   void createEmptyNode();

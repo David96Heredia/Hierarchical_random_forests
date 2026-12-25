@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <iostream>
 #include <iterator>
+#include <utility>
 
 #include <ctime>
 
@@ -137,6 +138,23 @@ bool TreeRegression::splitNodeInternal(size_t nodeID, std::vector<size_t>& possi
     return true;
   }
 
+  auto planned_split = planned_splits.find(nodeID);
+  if (planned_split != planned_splits.end()) {
+    const PlannedSplit split = planned_split->second;
+    split_varIDs[nodeID] = split.varID;
+    split_values[nodeID] = split.value;
+    nan_go_right = split.nan_go_right;
+    if (save_node_stats) {
+      split_stats[nodeID] = split.score;
+    }
+    if (importance_mode == IMP_GINI || importance_mode == IMP_GINI_CORRECTED) {
+      addImpurityImportance(nodeID, split.varID, split.score);
+    }
+    saveSplitVarID(split.varID);
+    planned_splits.erase(planned_split);
+    return false;
+  }
+
   // Find best split, stop if no decrease of impurity
   bool stop;
   if (splitrule == MAXSTAT && !hierarchical_activation_split) {
@@ -164,6 +182,7 @@ bool TreeRegression::splitNodeInternal(size_t nodeID, std::vector<size_t>& possi
 }
 
 void TreeRegression::createEmptyNodeInternal() {
+  lookahead_allowed.push_back(lookahead_allowed.empty());
   if (save_node_stats) {
     node_predictions.push_back(0);
   }
@@ -188,6 +207,338 @@ double TreeRegression::computePredictionAccuracyInternal(std::vector<double>* pr
   return (1.0 - sum_of_squares / (double) num_predictions);
 }
 
+bool TreeRegression::hasMultipleActivationLevels(const std::vector<size_t>& samples) const {
+  if (activation_variable_id == std::numeric_limits<size_t>::max()) {
+    return false;
+  }
+
+  double first_value = std::numeric_limits<double>::quiet_NaN();
+  for (size_t sampleID : samples) {
+    double value = data->get_x(sampleID, activation_variable_id);
+    if (std::isnan(first_value)) {
+      first_value = value;
+    } else if (value != first_value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void TreeRegression::enumerateSplits(const std::vector<size_t>& samples, size_t varID, size_t min_bucket,
+    const std::function<void(const SplitCandidate&)>& evaluate) {
+  std::vector<double> values;
+  values.reserve(samples.size());
+  bool has_na = false;
+  for (size_t sampleID : samples) {
+    double value = data->get_x(sampleID, varID);
+    if (std::isnan(value)) {
+      has_na = true;
+    } else {
+      values.push_back(value);
+    }
+  }
+  std::sort(values.begin(), values.end());
+  values.erase(std::unique(values.begin(), values.end()), values.end());
+
+  if (data->isOrderedVariable(varID)) {
+    if (values.size() < 2) {
+      return;
+    }
+
+    for (size_t i = 0; i + 1 < values.size(); ++i) {
+      double split_value = (values[i] + values[i + 1]) / 2;
+      if (split_value == values[i + 1]) {
+        split_value = values[i];
+      }
+      const size_t num_na_directions = has_na ? 2 : 1;
+      for (size_t na_direction = 0; na_direction < num_na_directions; ++na_direction) {
+        SplitCandidate candidate;
+        candidate.varID = varID;
+        candidate.value = split_value;
+        candidate.nan_go_right = has_na && na_direction == 1;
+        candidate.left_samples.reserve(samples.size());
+        candidate.right_samples.reserve(samples.size());
+        double sum_left = 0;
+        double sum_right = 0;
+        for (size_t sampleID : samples) {
+          double value = data->get_x(sampleID, varID);
+          double response = data->get_y(sampleID, 0);
+          bool goes_right = std::isnan(value) ? candidate.nan_go_right : value > split_value;
+          if (goes_right) {
+            candidate.right_samples.push_back(sampleID);
+            sum_right += response;
+          } else {
+            candidate.left_samples.push_back(sampleID);
+            sum_left += response;
+          }
+        }
+        const size_t n_left = candidate.left_samples.size();
+        const size_t n_right = candidate.right_samples.size();
+        if (n_left < min_bucket || n_right < min_bucket) {
+          continue;
+        }
+        candidate.score = sum_left * sum_left / static_cast<double>(n_left) +
+            sum_right * sum_right / static_cast<double>(n_right);
+        const double sum_node = sum_left + sum_right;
+        candidate.decrease = candidate.score -
+            sum_node * sum_node / static_cast<double>(samples.size());
+        candidate.valid = true;
+        evaluate(candidate);
+      }
+    }
+    return;
+  }
+
+  if (has_na || values.size() < 2 || values.size() >= sizeof(size_t) * 8) {
+    return;
+  }
+
+  const size_t num_splits = (1ULL << values.size());
+  for (size_t local_splitID = 1; local_splitID < num_splits / 2; ++local_splitID) {
+    size_t splitID = 0;
+    for (size_t j = 0; j < values.size(); ++j) {
+      if (local_splitID & (1ULL << j)) {
+        size_t factorID = static_cast<size_t>(std::floor(values[j])) - 1;
+        splitID |= (1ULL << factorID);
+      }
+    }
+
+    SplitCandidate candidate;
+    candidate.varID = varID;
+    candidate.value = static_cast<double>(splitID);
+    candidate.left_samples.reserve(samples.size());
+    candidate.right_samples.reserve(samples.size());
+    double sum_left = 0;
+    double sum_right = 0;
+    for (size_t sampleID : samples) {
+      double value = data->get_x(sampleID, varID);
+      size_t factorID = static_cast<size_t>(std::floor(value)) - 1;
+      double response = data->get_y(sampleID, 0);
+      if (splitID & (1ULL << factorID)) {
+        candidate.right_samples.push_back(sampleID);
+        sum_right += response;
+      } else {
+        candidate.left_samples.push_back(sampleID);
+        sum_left += response;
+      }
+    }
+    const size_t n_left = candidate.left_samples.size();
+    const size_t n_right = candidate.right_samples.size();
+    if (n_left < min_bucket || n_right < min_bucket) {
+      continue;
+    }
+    candidate.score = sum_left * sum_left / static_cast<double>(n_left) +
+        sum_right * sum_right / static_cast<double>(n_right);
+    const double sum_node = sum_left + sum_right;
+    candidate.decrease = candidate.score -
+        sum_node * sum_node / static_cast<double>(samples.size());
+    candidate.valid = true;
+    evaluate(candidate);
+  }
+}
+
+bool TreeRegression::findBestSplitForSamples(const std::vector<size_t>& samples,
+    const std::vector<size_t>& possible_split_varIDs, size_t min_bucket, SplitCandidate& best) {
+  best.valid = false;
+  best.score = -1;
+  for (size_t varID : possible_split_varIDs) {
+    if (data->isOrderedVariable(varID)) {
+      std::vector<std::pair<double, double>> observations;
+      observations.reserve(samples.size());
+      double sum_na = 0;
+      double sum_observed = 0;
+      size_t num_na = 0;
+      for (size_t sampleID : samples) {
+        double value = data->get_x(sampleID, varID);
+        if (std::isnan(value)) {
+          sum_na += data->get_y(sampleID, 0);
+          ++num_na;
+        } else {
+          double response = data->get_y(sampleID, 0);
+          observations.emplace_back(value, response);
+          sum_observed += response;
+        }
+      }
+      if (observations.size() < 2) {
+        continue;
+      }
+      std::sort(observations.begin(), observations.end(),
+          [](const std::pair<double, double>& left, const std::pair<double, double>& right) {
+        return left.first < right.first;
+      });
+
+      size_t n_left_observed = 0;
+      double sum_left_observed = 0;
+      size_t i = 0;
+      while (i + 1 < observations.size()) {
+        const double left_value = observations[i].first;
+        while (i < observations.size() && observations[i].first == left_value) {
+          ++n_left_observed;
+          sum_left_observed += observations[i].second;
+          ++i;
+        }
+        if (i == observations.size()) {
+          break;
+        }
+
+        double split_value = (left_value + observations[i].first) / 2;
+        if (split_value == observations[i].first) {
+          split_value = left_value;
+        }
+        const size_t num_na_directions = num_na > 0 ? 2 : 1;
+        for (size_t na_direction = 0; na_direction < num_na_directions; ++na_direction) {
+          const bool nan_go_right = num_na > 0 && na_direction == 1;
+          const size_t n_left = n_left_observed + (nan_go_right ? 0 : num_na);
+          const size_t n_right = samples.size() - n_left;
+          if (n_left < min_bucket || n_right < min_bucket) {
+            continue;
+          }
+          const double sum_left = sum_left_observed + (nan_go_right ? 0 : sum_na);
+          const double sum_node = sum_observed + sum_na;
+          const double sum_right = sum_node - sum_left;
+          const double score = sum_left * sum_left / static_cast<double>(n_left) +
+              sum_right * sum_right / static_cast<double>(n_right);
+          if (score > best.score) {
+            best.valid = true;
+            best.varID = varID;
+            best.value = split_value;
+            best.score = score;
+            best.decrease = score - sum_node * sum_node / static_cast<double>(samples.size());
+            best.nan_go_right = nan_go_right;
+          }
+        }
+      }
+    } else {
+      enumerateSplits(samples, varID, min_bucket, [&best](const SplitCandidate& candidate) {
+        if (candidate.valid && candidate.score > best.score) {
+          best.valid = true;
+          best.varID = candidate.varID;
+          best.value = candidate.value;
+          best.score = candidate.score;
+          best.decrease = candidate.decrease;
+          best.nan_go_right = candidate.nan_go_right;
+        }
+      });
+    }
+  }
+  return best.valid;
+}
+
+bool TreeRegression::findBestSplitLookahead(size_t nodeID,
+    const std::vector<size_t>& possible_split_varIDs, size_t& best_varID, double& best_value,
+    double& best_decrease) {
+  std::vector<size_t> node_samples;
+  node_samples.reserve(end_pos[nodeID] - start_pos[nodeID]);
+  for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
+    node_samples.push_back(sampleIDs[pos]);
+  }
+
+  const std::mt19937_64 initial_random_state = random_number_generator;
+  const bool initial_hierarchical_activation_split = hierarchical_activation_split;
+  std::vector<uint>* initial_min_node_size = min_node_size;
+  std::vector<uint>* initial_min_bucket = min_bucket;
+  const uint initial_max_depth = max_depth;
+  const size_t root_min_bucket = (*min_bucket)[0];
+  double best_tree_score = -1;
+  bool found = false;
+  PlannedSplit best_left_split = {0, 0, 0, false};
+  PlannedSplit best_right_split = {0, 0, 0, false};
+  bool best_root_nan_go_right = false;
+
+  // Reuse the same child mtry draws across candidates and leave the RNG ready
+  // for the selected children to draw those candidate sets when they grow.
+  for (size_t root_varID : possible_split_varIDs) {
+    enumerateSplits(node_samples, root_varID, root_min_bucket,
+        [&](const SplitCandidate& root_candidate) {
+      if (!root_candidate.valid) {
+        return;
+      }
+
+      random_number_generator = initial_random_state;
+      SplitCandidate left_best;
+      SplitCandidate right_best;
+      bool left_valid = false;
+      bool right_valid = false;
+
+      std::vector<size_t> left_variables;
+      prepareHierarchicalSplit(root_candidate.left_samples, left_variables);
+      const size_t left_min_node_size = (*min_node_size)[0];
+      const size_t left_min_bucket = (*min_bucket)[0];
+      const bool left_depth_allows_split = max_depth == 0 || depth + 1 < max_depth;
+      if (root_candidate.left_samples.size() > left_min_node_size && left_depth_allows_split) {
+        left_valid = findBestSplitForSamples(root_candidate.left_samples, left_variables,
+            left_min_bucket, left_best) && left_best.decrease > 0;
+      }
+
+      std::vector<size_t> right_variables;
+      prepareHierarchicalSplit(root_candidate.right_samples, right_variables);
+      const size_t right_min_node_size = (*min_node_size)[0];
+      const size_t right_min_bucket = (*min_bucket)[0];
+      const bool right_depth_allows_split = max_depth == 0 || depth + 1 < max_depth;
+      if (root_candidate.right_samples.size() > right_min_node_size && right_depth_allows_split) {
+        right_valid = findBestSplitForSamples(root_candidate.right_samples, right_variables,
+            right_min_bucket, right_best) && right_best.decrease > 0;
+      }
+
+      hierarchical_activation_split = initial_hierarchical_activation_split;
+      min_node_size = initial_min_node_size;
+      min_bucket = initial_min_bucket;
+      max_depth = initial_max_depth;
+      random_number_generator = initial_random_state;
+
+      if (!left_valid || !right_valid) {
+        return;
+      }
+
+      const double tree_score = left_best.score + right_best.score;
+      if (!found || tree_score > best_tree_score) {
+        found = true;
+        best_tree_score = tree_score;
+        best_varID = root_candidate.varID;
+        best_value = root_candidate.value;
+        best_decrease = root_candidate.score;
+        best_root_nan_go_right = root_candidate.nan_go_right;
+        best_left_split = {left_best.varID, left_best.value, left_best.score,
+            left_best.nan_go_right};
+        best_right_split = {right_best.varID, right_best.value, right_best.score,
+            right_best.nan_go_right};
+      }
+    });
+  }
+
+  hierarchical_activation_split = initial_hierarchical_activation_split;
+  min_node_size = initial_min_node_size;
+  min_bucket = initial_min_bucket;
+  max_depth = initial_max_depth;
+  random_number_generator = initial_random_state;
+
+  if (!found) {
+    lookahead_children_pending = false;
+    return false;
+  }
+
+  nan_go_right = best_root_nan_go_right;
+  pending_left_split = best_left_split;
+  pending_right_split = best_right_split;
+  lookahead_children_pending = true;
+  return true;
+}
+
+void TreeRegression::setLookaheadChildSplits(size_t parent_nodeID, size_t left_nodeID,
+    size_t right_nodeID) {
+  if (lookahead_children_pending) {
+    planned_splits[left_nodeID] = pending_left_split;
+    planned_splits[right_nodeID] = pending_right_split;
+    lookahead_allowed[left_nodeID] = false;
+    lookahead_allowed[right_nodeID] = false;
+    lookahead_children_pending = false;
+  } else {
+    const bool child_lookahead_allowed = lookahead_allowed[parent_nodeID];
+    lookahead_allowed[left_nodeID] = child_lookahead_allowed;
+    lookahead_allowed[right_nodeID] = child_lookahead_allowed;
+  }
+}
+
 bool TreeRegression::findBestSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs) {
 
   size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
@@ -199,8 +550,21 @@ bool TreeRegression::findBestSplit(size_t nodeID, std::vector<size_t>& possible_
   double sum_node = sumNodeResponse(nodeID);
 
   // Stop early if no split posssible
-  if (num_samples_node >= 2 * (*min_bucket)[0]) {
+  bool lookahead_split = false;
+  if (splitrule == HIERARCHICAL_LOOKAHEAD && lookahead_allowed[nodeID] &&
+      num_samples_node >= 2 * (*min_bucket)[0]) {
+    std::vector<size_t> node_samples;
+    node_samples.reserve(num_samples_node);
+    for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
+      node_samples.push_back(sampleIDs[pos]);
+    }
+    if (hasMultipleActivationLevels(node_samples)) {
+      lookahead_split = findBestSplitLookahead(nodeID, possible_split_varIDs,
+          best_varID, best_value, best_decrease);
+    }
+  }
 
+  if (!lookahead_split && num_samples_node >= 2 * (*min_bucket)[0]) {
     // For all possible split variables
     for (auto& varID : possible_split_varIDs) {
 

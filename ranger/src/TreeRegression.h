@@ -13,6 +13,8 @@
 #define TREEREGRESSION_H_
 
 #include <vector>
+#include <functional>
+#include <map>
 
 #include "globals.h"
 #include "Tree.h"
@@ -48,13 +50,40 @@ public:
   }
 
 private:
+  struct SplitCandidate {
+    bool valid = false;
+    size_t varID = 0;
+    double value = 0;
+    double score = -1;
+    double decrease = 0;
+    bool nan_go_right = false;
+    std::vector<size_t> left_samples;
+    std::vector<size_t> right_samples;
+  };
+
+  struct PlannedSplit {
+    size_t varID;
+    double value;
+    double score;
+    bool nan_go_right;
+  };
+
   bool splitNodeInternal(size_t nodeID, std::vector<size_t>& possible_split_varIDs) override;
+  void setLookaheadChildSplits(size_t parent_nodeID, size_t left_nodeID,
+      size_t right_nodeID) override;
   void createEmptyNodeInternal() override;
 
   double computePredictionAccuracyInternal(std::vector<double>* prediction_error_casewise) override;
   
   // Called by splitNodeInternal(). Sets split_varIDs and split_values.
   bool findBestSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs);
+  bool findBestSplitLookahead(size_t nodeID, const std::vector<size_t>& possible_split_varIDs,
+      size_t& best_varID, double& best_value, double& best_decrease);
+  bool findBestSplitForSamples(const std::vector<size_t>& samples,
+      const std::vector<size_t>& possible_split_varIDs, size_t min_bucket, SplitCandidate& best);
+  void enumerateSplits(const std::vector<size_t>& samples, size_t varID, size_t min_bucket,
+      const std::function<void(const SplitCandidate&)>& evaluate);
+  bool hasMultipleActivationLevels(const std::vector<size_t>& samples) const;
   void findBestSplitValueSmallQ(size_t nodeID, size_t varID, double sum_node, size_t num_samples_node,
       double& best_value, size_t& best_varID, double& best_decrease);
   void findBestSplitValueSmallQ(size_t nodeID, size_t varID, double sum_node, size_t num_samples_node,
@@ -120,6 +149,11 @@ private:
 
   std::vector<size_t> counter;
   std::vector<double> sums;
+  bool lookahead_children_pending = false;
+  std::vector<bool> lookahead_allowed;
+  PlannedSplit pending_left_split;
+  PlannedSplit pending_right_split;
+  std::map<size_t, PlannedSplit> planned_splits;
 };
 
 } // namespace ranger

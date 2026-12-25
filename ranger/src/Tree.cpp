@@ -349,6 +349,16 @@ Restrict candidate variables to split according to the activation levels present
 and collect the variable (IDs) of all the ones in common*/
 /* This happens in each node*/
 bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs) {
+  std::vector<size_t> node_samples;
+  node_samples.reserve(end_pos[nodeID] - start_pos[nodeID]);
+  for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
+    node_samples.push_back(sampleIDs[pos]);
+  }
+  return prepareHierarchicalSplit(node_samples, possible_split_varIDs);
+}
+
+bool Tree::prepareHierarchicalSplit(const std::vector<size_t>& node_samples,
+    std::vector<size_t>& possible_split_varIDs) {
   /* Reset default configuration for the split*/
   hierarchical_activation_split = false;
   min_node_size = default_min_node_size;
@@ -362,15 +372,10 @@ bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible
     throw std::runtime_error("Invalid hierarchical variable configuration.");
   }
 
-  /* Extract the activation levels present in the sample in the current node */
-  /* Recall: nodeID is the index of the current node,
-  sampleIDs orders the placements of the samples where they belong in the tree, depending on the order of the nodes,
-  note: when there is bootstrap, sampleIDs get permuted at the beginning nodeID=0
-  start_pos and end_pos are vectors that store the starting and ending positions of the samples in sampleIDs in the current node
-  */
+  /* Extract the activation levels present in the supplied samples. */
   std::set<double> activation_values; /* Set ignores duplicates*/
-  for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) { /* For each observation in the current node */
-    double value = data->get_x(sampleIDs[pos], activation_variable_id); /* Extract the associated activation level */
+  for (size_t sampleID : node_samples) {
+    double value = data->get_x(sampleID, activation_variable_id); /* Extract the associated activation level */
     if (std::isnan(value) || value < 1 || floor(value) != value) {
       throw std::runtime_error("Activation variable must be a non-missing categorical variable.");
     }
@@ -512,6 +517,8 @@ bool Tree::splitNode(size_t nodeID) {
   child_nodeIDs[1][nodeID] = right_child_nodeID;
   createEmptyNode();
   start_pos[right_child_nodeID] = end_pos[nodeID];
+
+  setLookaheadChildSplits(nodeID, left_child_nodeID, right_child_nodeID);
 
   // For each sample in node, assign to left or right child
   if (data->isOrderedVariable(split_varID)) {

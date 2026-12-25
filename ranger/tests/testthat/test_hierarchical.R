@@ -28,6 +28,69 @@ test_that("mixed activation nodes can split on shared predictors", {
   expect_true(any(root.ids == shared.id))
 })
 
+test_that("lookahead compares mixed-node subtrees and applies child splits", {
+  set.seed(101)
+  n <- 400
+  Z <- factor(rep(c("A", "B"), each = n / 2), levels = c("A", "B"))
+  x1 <- rnorm(n)
+  xA <- rnorm(n)
+  xB <- rnorm(n)
+  y <- 0.2 * x1 + ifelse(Z == "A", xA, xB)
+  dat <- data.frame(Z, x1, xA, xB, y)
+  groups <- list(A = c("x1", "xA"), B = c("x1", "xB"))
+
+  greedy_fit <- ranger(
+    y ~ ., data = dat, num.trees = 1, replace = FALSE, sample.fraction = 1,
+    mtry = 2, max.depth = 2, activation.var = "Z",
+    hierarchical.variable.groups = groups, seed = 102, verbose = FALSE
+  )
+  lookahead_fit <- ranger(
+    y ~ ., data = dat, num.trees = 1, replace = FALSE, sample.fraction = 1,
+    mtry = 2, max.depth = 2, activation.var = "Z",
+    hierarchical.variable.groups = groups, hierarchical.split.lookahead = TRUE,
+    seed = 102, verbose = FALSE
+  )
+
+  greedy_split_names <- greedy_fit$forest$independent.variable.names[
+    greedy_fit$forest$split.varIDs[[1]] + 1L
+  ]
+  lookahead_split_names <- lookahead_fit$forest$independent.variable.names[
+    lookahead_fit$forest$split.varIDs[[1]] + 1L
+  ]
+  expect_identical(greedy_split_names[1], "x1")
+  expect_identical(lookahead_split_names[1], "Z")
+
+  children <- lookahead_fit$forest$child.nodeIDs[[1]]
+  child_nodes <- c(children[[1]][1], children[[2]][1]) + 1L
+  expect_setequal(lookahead_split_names[child_nodes], c("xA", "xB"))
+
+  fallback_fit <- ranger(
+    y ~ ., data = dat, num.trees = 1, replace = FALSE, sample.fraction = 1,
+    mtry = 2, max.depth = 1, activation.var = "Z",
+    hierarchical.variable.groups = groups, hierarchical.split.lookahead = TRUE,
+    seed = 102, verbose = FALSE
+  )
+  fallback_split_name <- fallback_fit$forest$independent.variable.names[
+    fallback_fit$forest$split.varIDs[[1]][1] + 1L
+  ]
+  expect_identical(fallback_split_name, "x1")
+
+  mtry_limited_fit <- ranger(
+    y ~ ., data = dat, num.trees = 1, replace = FALSE, sample.fraction = 1,
+    mtry = 1, max.depth = 2,
+    split.select.weights = c(Z = 0, x1 = 1, xA = 1, xB = 1),
+    activation.var = "Z", hierarchical.variable.groups = groups,
+    hierarchical.split.lookahead = TRUE, seed = 103, verbose = FALSE
+  )
+  limited_split_names <- mtry_limited_fit$forest$independent.variable.names[
+    mtry_limited_fit$forest$split.varIDs[[1]] + 1L
+  ]
+  limited_children <- mtry_limited_fit$forest$child.nodeIDs[[1]]
+  limited_child_nodes <- c(limited_children[[1]][1], limited_children[[2]][1]) + 1L
+  expect_identical(limited_split_names[1], "x1")
+  expect_true(all(limited_split_names[limited_child_nodes] == "x1"))
+})
+
 test_that("default mtry is recalculated from eligible variables at each node", {
   set.seed(12)
   n <- 300
@@ -268,6 +331,42 @@ test_that("hierarchical mode validates activation groups and prediction values",
   expect_error(predict(rf, data.frame(Z = factor("C"), x = 0)))
   expect_error(predict(rf, data.frame(Z = NA, x = 0)))
   expect_error(predict(rf$forest, data.frame(Z = factor("C"), x = 0)))
+})
+
+test_that("lookahead validates its model and split rule requirements", {
+  dat <- data.frame(
+    Z = factor(rep(c("A", "B"), each = 20)),
+    x = rnorm(40),
+    y = rnorm(40)
+  )
+  groups <- list(A = "x", B = "x")
+
+  expect_error(
+    ranger(y ~ x, dat, hierarchical.split.lookahead = TRUE),
+    "requires activation.var"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.split.lookahead = TRUE, splitrule = "maxstat"
+    ),
+    "requires splitrule = 'variance'"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.split.lookahead = TRUE, regularization.factor = 0.5,
+      num.threads = 1
+    ),
+    "cannot be combined with regularization.factor"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.split.lookahead = 1
+    ),
+    "must be TRUE or FALSE"
+  )
 })
 
 test_that("logical activation predictors are rejected", {
