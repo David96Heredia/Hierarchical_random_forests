@@ -889,6 +889,30 @@ void TreeRegression::buildProjectedPredictionCells() {
     projected_prediction_cells.push_back({cell.first.first, cell.first.second,
         cell.second.first, cell.second.second});
   }
+  indexProjectedPredictionCells();
+}
+
+void TreeRegression::setProjectedPredictionCells(const std::vector<ProjectedCell>& cells) {
+  projected_prediction_cells = cells;
+  indexProjectedPredictionCells();
+}
+
+void TreeRegression::indexProjectedPredictionCells() {
+  projected_prediction_cell_lookup.clear();
+  for (size_t cell_idx = 0; cell_idx < projected_prediction_cells.size(); ++cell_idx) {
+    const ProjectedCell& cell = projected_prediction_cells[cell_idx];
+    projected_prediction_cell_lookup.emplace(
+        std::make_pair(cell.depth, cell.frontier), cell_idx);
+  }
+}
+
+const TreeRegression::ProjectedCell* TreeRegression::findProjectedPredictionCell(size_t depth,
+    const std::vector<size_t>& frontier) const {
+  const auto cell = projected_prediction_cell_lookup.find(std::make_pair(depth, frontier));
+  if (cell == projected_prediction_cell_lookup.end()) {
+    return nullptr;
+  }
+  return &projected_prediction_cells[cell->second];
 }
 
 void TreeRegression::finalizeTree() {
@@ -949,15 +973,11 @@ void TreeRegression::predict(const Data* prediction_data, bool oob_prediction) {
     bool found = false;
     for (size_t depth = frontiers.size(); depth > 0; --depth) {
       const size_t cell_depth = depth - 1;
-      for (const ProjectedCell& cell : projected_prediction_cells) {
-        if (cell.depth == cell_depth && cell.frontier == frontiers[cell_depth]) {
-          if (prediction_from_cell(cell, true, projected_prediction_values[i])) {
-            found = true;
-            break;
-          }
-        }
-      }
-      if (found) {
+      const ProjectedCell* cell =
+          findProjectedPredictionCell(cell_depth, frontiers[cell_depth]);
+      if (cell != nullptr &&
+          prediction_from_cell(*cell, true, projected_prediction_values[i])) {
+        found = true;
         break;
       }
     }
@@ -966,15 +986,12 @@ void TreeRegression::predict(const Data* prediction_data, bool oob_prediction) {
         const size_t cell_depth = depth - 1;
         const std::vector<size_t>& parent_frontier = cell_depth == first_projected_parent_depth ?
             first_projected_parent : frontiers[cell_depth];
-        for (const ProjectedCell& cell : projected_prediction_cells) {
-          if (cell.depth == cell_depth && cell.frontier == parent_frontier &&
-              prediction_from_cell(cell, false, projected_prediction_values[i])) {
-            found = true;
-            projected_prediction_fallbacks[i] = true;
-            break;
-          }
-        }
-        if (found) {
+        const ProjectedCell* cell =
+            findProjectedPredictionCell(cell_depth, parent_frontier);
+        if (cell != nullptr &&
+            prediction_from_cell(*cell, false, projected_prediction_values[i])) {
+          found = true;
+          projected_prediction_fallbacks[i] = true;
           break;
         }
       }

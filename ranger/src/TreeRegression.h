@@ -68,9 +68,7 @@ public:
   const std::vector<ProjectedCell>& getProjectedPredictionCells() const {
     return projected_prediction_cells;
   }
-  void setProjectedPredictionCells(const std::vector<ProjectedCell>& cells) {
-    projected_prediction_cells = cells;
-  }
+  void setProjectedPredictionCells(const std::vector<ProjectedCell>& cells);
   void setProjectedPredictionConfiguration(size_t activation_variable_id,
       const std::vector<std::vector<size_t>>* hierarchical_variable_groups) {
     this->activation_variable_id = activation_variable_id;
@@ -79,6 +77,10 @@ public:
   }
 
 private:
+  void indexProjectedPredictionCells();
+  const ProjectedCell* findProjectedPredictionCell(size_t depth,
+      const std::vector<size_t>& frontier) const;
+
   struct SplitCandidate {
     bool valid = false;
     size_t varID = 0;
@@ -201,6 +203,7 @@ private:
   PlannedSplit pending_right_split;
   std::map<size_t, PlannedSplit> planned_splits;
   std::vector<ProjectedCell> projected_prediction_cells;
+  std::map<std::pair<size_t, std::vector<size_t>>, size_t> projected_prediction_cell_lookup;
   std::vector<double> projected_prediction_values;
   std::vector<bool> projected_prediction_fallbacks;
 };
