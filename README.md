@@ -24,4 +24,12 @@ To install the local package into an R library:
 install.packages("ranger", repos = NULL, type = "source")
 ```
 
+## GitHub Actions analyses
+
+Run **Actions → Hierarchical analysis runs → Run workflow** to execute the
+three-regime shared-X1 analysis, the g-Sobol analysis, or both. The quick
+profile runs a small smoke-test configuration; choose the full profile for the
+script's full simulation settings. The generated plots and `.RData` files are
+available as the `hierarchical-analysis-results` workflow artifact.
+
 The package declares GPL-3; the C++ core retains its upstream MIT notices.

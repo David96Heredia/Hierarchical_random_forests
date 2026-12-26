@@ -9,3 +9,6 @@
 
 # Local root-level R scripts
 /*.R
+!/support_functions.R
+!/test_g_sobol.R
+!/three_regime_shared_x1.R
