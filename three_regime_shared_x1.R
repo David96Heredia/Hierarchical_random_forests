@@ -317,7 +317,7 @@ print(round(indiv_Stot, 5))
 # ==============================================================================
 n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "10"))
 EDsizes <- as.integer(strsplit(
-  Sys.getenv("HRF_EDSIZES", "40,80,120,320,640"),
+  Sys.getenv("HRF_EDSIZES", "40,80,120,320,640,1280,2560"),
   ",", fixed = TRUE
 )[[1]])
 n_test <- as.integer(Sys.getenv("HRF_N_TEST", "400"))

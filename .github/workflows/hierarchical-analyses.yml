@@ -48,7 +48,7 @@ jobs:
         env:
           HRF_RESULTS_ROOT: ${{ github.workspace }}/ci-results
           HRF_REPEATS: ${{ inputs.profile == 'quick' && '1' || '10' }}
-          HRF_EDSIZES: ${{ inputs.profile == 'quick' && '40,80' || '40,80,120,320,640' }}
+          HRF_EDSIZES: ${{ inputs.profile == 'quick' && '40,80' || '40,80,120,320,640,1280,2560' }}
           HRF_N_TEST: ${{ inputs.profile == 'quick' && '100' || '400' }}
           HRF_NUM_TREES: ${{ inputs.profile == 'quick' && '20' || '100' }}
           HRF_MC_SIZE: ${{ inputs.profile == 'quick' && '50000' || '2000000' }}
