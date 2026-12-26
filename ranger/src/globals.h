@@ -65,7 +65,8 @@ enum SplitRule {
   BETA = 6,
   HELLINGER = 7,
   POISSON = 8,
-  HIERARCHICAL_LOOKAHEAD = 9
+  HIERARCHICAL_LOOKAHEAD = 9,
+  HIERARCHICAL_PROJECTED = 10
 };
 
 // Prediction type

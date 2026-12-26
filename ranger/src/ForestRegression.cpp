@@ -23,7 +23,11 @@ namespace ranger {
 void ForestRegression::loadForest(size_t num_trees,
     std::vector<std::vector<std::vector<size_t>> >& forest_child_nodeIDs,
     std::vector<std::vector<size_t>>& forest_split_varIDs, std::vector<std::vector<double>>& forest_split_values,
-    std::vector<bool>& is_ordered_variable) {
+    std::vector<bool>& is_ordered_variable,
+    const std::vector<std::vector<size_t>>& projected_cell_depths,
+    const std::vector<std::vector<std::vector<size_t>>>& projected_cell_frontiers,
+    const std::vector<std::vector<std::vector<double>>>& projected_cell_response_sums,
+    const std::vector<std::vector<std::vector<size_t>>>& projected_cell_sample_counts) {
 
   this->num_trees = num_trees;
   data->setIsOrderedVariable(is_ordered_variable);
@@ -31,12 +35,69 @@ void ForestRegression::loadForest(size_t num_trees,
   // Create trees
   trees.reserve(num_trees);
   for (size_t i = 0; i < num_trees; ++i) {
-    trees.push_back(
-        std::make_unique<TreeRegression>(forest_child_nodeIDs[i], forest_split_varIDs[i], forest_split_values[i]));
+    auto tree = std::make_unique<TreeRegression>(
+        forest_child_nodeIDs[i], forest_split_varIDs[i], forest_split_values[i]);
+    if (splitrule == HIERARCHICAL_PROJECTED) {
+      if (i >= projected_cell_depths.size() || i >= projected_cell_frontiers.size() ||
+          i >= projected_cell_response_sums.size() || i >= projected_cell_sample_counts.size() ||
+          projected_cell_depths[i].size() != projected_cell_frontiers[i].size() ||
+          projected_cell_depths[i].size() != projected_cell_response_sums[i].size() ||
+          projected_cell_depths[i].size() != projected_cell_sample_counts[i].size()) {
+        throw std::runtime_error("Projected prediction cells are missing or invalid.");
+      }
+      std::vector<TreeRegression::ProjectedCell> cells;
+      cells.reserve(projected_cell_depths[i].size());
+      for (size_t cell = 0; cell < projected_cell_depths[i].size(); ++cell) {
+        if (projected_cell_response_sums[i][cell].size() !=
+                projected_cell_sample_counts[i][cell].size() ||
+            projected_cell_sample_counts[i][cell].size() !=
+                hierarchical_variable_groups.size()) {
+          throw std::runtime_error("Projected prediction cell activation summaries are invalid.");
+        }
+        cells.push_back({projected_cell_depths[i][cell],
+            projected_cell_frontiers[i][cell], projected_cell_response_sums[i][cell],
+            projected_cell_sample_counts[i][cell]});
+      }
+      tree->setProjectedPredictionConfiguration(
+          activation_variable_id, &hierarchical_variable_groups);
+      tree->setProjectedPredictionCells(cells);
+    }
+    trees.push_back(std::move(tree));
   }
 
   // Create thread ranges
   equalSplit(thread_ranges, 0, num_trees - 1, num_threads);
+}
+
+void ForestRegression::getProjectedPredictionCells(std::vector<std::vector<size_t>>& depths,
+    std::vector<std::vector<std::vector<size_t>>>& frontiers,
+    std::vector<std::vector<std::vector<double>>>& response_sums,
+    std::vector<std::vector<std::vector<size_t>>>& sample_counts) const {
+  depths.clear();
+  frontiers.clear();
+  response_sums.clear();
+  sample_counts.clear();
+  depths.reserve(trees.size());
+  frontiers.reserve(trees.size());
+  response_sums.reserve(trees.size());
+  sample_counts.reserve(trees.size());
+  for (const auto& tree_ptr : trees) {
+    const TreeRegression& tree = dynamic_cast<const TreeRegression&>(*tree_ptr);
+    std::vector<size_t> tree_depths;
+    std::vector<std::vector<size_t>> tree_frontiers;
+    std::vector<std::vector<double>> tree_response_sums;
+    std::vector<std::vector<size_t>> tree_sample_counts;
+    for (const TreeRegression::ProjectedCell& cell : tree.getProjectedPredictionCells()) {
+      tree_depths.push_back(cell.depth);
+      tree_frontiers.push_back(cell.frontier);
+      tree_response_sums.push_back(cell.response_sums_by_activation);
+      tree_sample_counts.push_back(cell.sample_counts_by_activation);
+    }
+    depths.push_back(std::move(tree_depths));
+    frontiers.push_back(std::move(tree_frontiers));
+    response_sums.push_back(std::move(tree_response_sums));
+    sample_counts.push_back(std::move(tree_sample_counts));
+  }
 }
 
 void ForestRegression::initInternal() {
@@ -97,6 +158,9 @@ void ForestRegression::growInternal() {
 
 void ForestRegression::allocatePredictMemory() {
   size_t num_prediction_samples = data->getNumRows();
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    projected_prediction_fallbacks.assign(num_prediction_samples, false);
+  }
   if (predict_all || prediction_type == TERMINALNODES) {
     predictions = std::vector<std::vector<std::vector<double>>>(1,
         std::vector<std::vector<double>>(num_prediction_samples, std::vector<double>(num_trees)));
@@ -115,12 +179,22 @@ void ForestRegression::predictInternal(size_t sample_idx) {
       } else {
         predictions[0][sample_idx][tree_idx] = getTreePrediction(tree_idx, sample_idx);
       }
+      if (splitrule == HIERARCHICAL_PROJECTED) {
+        projected_prediction_fallbacks[sample_idx] =
+            projected_prediction_fallbacks[sample_idx] ||
+            getTreePredictionFallback(tree_idx, sample_idx);
+      }
     }
   } else {
     // Mean over trees
     double prediction_sum = 0;
     for (size_t tree_idx = 0; tree_idx < num_trees; ++tree_idx) {
       prediction_sum += getTreePrediction(tree_idx, sample_idx);
+      if (splitrule == HIERARCHICAL_PROJECTED) {
+        projected_prediction_fallbacks[sample_idx] =
+            projected_prediction_fallbacks[sample_idx] ||
+            getTreePredictionFallback(tree_idx, sample_idx);
+      }
     }
     predictions[0][0][sample_idx] = prediction_sum / num_trees;
   }
@@ -268,6 +342,11 @@ void ForestRegression::loadFromFileInternal(std::ifstream& infile) {
 double ForestRegression::getTreePrediction(size_t tree_idx, size_t sample_idx) const {
   const auto& tree = dynamic_cast<const TreeRegression&>(*trees[tree_idx]);
   return tree.getPrediction(sample_idx);
+}
+
+bool ForestRegression::getTreePredictionFallback(size_t tree_idx, size_t sample_idx) const {
+  const auto& tree = dynamic_cast<const TreeRegression&>(*trees[tree_idx]);
+  return tree.getProjectedPredictionFallback(sample_idx);
 }
 
 size_t ForestRegression::getTreePredictionTerminalNodeID(size_t tree_idx, size_t sample_idx) const {

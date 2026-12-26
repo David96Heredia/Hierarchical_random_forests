@@ -47,7 +47,8 @@ double TreeRegression::estimate(size_t nodeID) {
   // Mean of responses of samples in node
   double sum_responses_in_node = sumNodeResponse(nodeID);
 
-  size_t num_samples_in_node = end_pos[nodeID] - start_pos[nodeID];
+  size_t num_samples_in_node = splitrule == HIERARCHICAL_PROJECTED ?
+      projected_node_samples[nodeID].size() : end_pos[nodeID] - start_pos[nodeID];
   if (splitrule == POISSON && sum_responses_in_node == 0.) {
     // Poisson is not allowed to predict 0.
     // We use a weighted average of parent and child mean values,
@@ -95,7 +96,8 @@ void TreeRegression::appendToFileInternal(std::ofstream& file) { // #nocov start
 
 bool TreeRegression::splitNodeInternal(size_t nodeID, std::vector<size_t>& possible_split_varIDs) {
 
-  size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
+  const size_t num_samples_node = splitrule == HIERARCHICAL_PROJECTED ?
+      projected_node_samples[nodeID].size() : end_pos[nodeID] - start_pos[nodeID];
   
   // Save node statistics
   if (save_node_stats) {
@@ -119,10 +121,13 @@ bool TreeRegression::splitNodeInternal(size_t nodeID, std::vector<size_t>& possi
   // Check if node is pure and set split_value to estimate and stop if pure
   bool pure = true;
   double pure_value = 0;
-  for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
-    size_t sampleID = sampleIDs[pos];
+  const size_t sample_count = splitrule == HIERARCHICAL_PROJECTED ?
+      projected_node_samples[nodeID].size() : end_pos[nodeID] - start_pos[nodeID];
+  for (size_t i = 0; i < sample_count; ++i) {
+    size_t sampleID = splitrule == HIERARCHICAL_PROJECTED ?
+        projected_node_samples[nodeID][i] : sampleIDs[start_pos[nodeID] + i];
     double value = data->get_y(sampleID, 0);
-    if (pos != start_pos[nodeID] && value != pure_value) {
+    if (i != 0 && value != pure_value) {
       pure = false;
       break;
     }
@@ -165,6 +170,8 @@ bool TreeRegression::splitNodeInternal(size_t nodeID, std::vector<size_t>& possi
     stop = findBestSplitBeta(nodeID, possible_split_varIDs);
   } else if (splitrule == POISSON && !hierarchical_activation_split) {
     stop = findBestSplitPoisson(nodeID, possible_split_varIDs);
+  } else if (splitrule == HIERARCHICAL_PROJECTED) {
+    stop = !findBestProjectedSplit(nodeID, possible_split_varIDs);
   } else { /* For hierarchical mode we use the default split finding method */
     stop = findBestSplit(nodeID, possible_split_varIDs);
   }
@@ -193,8 +200,7 @@ double TreeRegression::computePredictionAccuracyInternal(std::vector<double>* pr
   size_t num_predictions = prediction_terminal_nodeIDs.size();
   double sum_of_squares = 0;
   for (size_t i = 0; i < num_predictions; ++i) {
-    size_t terminal_nodeID = prediction_terminal_nodeIDs[i];
-    double predicted_value = split_values[terminal_nodeID];
+    double predicted_value = getPrediction(i);
     double real_value = data->get_y(oob_sampleIDs[i], 0);
     if (predicted_value != real_value) {
       double diff = (predicted_value - real_value) * (predicted_value - real_value);
@@ -424,6 +430,130 @@ bool TreeRegression::findBestSplitForSamples(const std::vector<size_t>& samples,
   return best.valid;
 }
 
+void TreeRegression::enumerateProjectedSplits(const std::vector<size_t>& samples, size_t varID,
+    size_t min_bucket, const std::function<void(const SplitCandidate&)>& evaluate) {
+  std::vector<double> values;
+  size_t active_missing = 0;
+  for (size_t sampleID : samples) {
+    if (!isVariableActiveForSample(sampleID, varID)) {
+      continue;
+    }
+    const double value = data->get_x(sampleID, varID);
+    if (std::isnan(value)) {
+      ++active_missing;
+    } else {
+      values.push_back(value);
+    }
+  }
+  std::sort(values.begin(), values.end());
+  values.erase(std::unique(values.begin(), values.end()), values.end());
+  if (values.size() < 2) {
+    return;
+  }
+
+  auto evaluate_split = [&](double split_value, size_t split_id, bool nan_go_right) {
+    SplitCandidate candidate;
+    candidate.varID = varID;
+    candidate.value = data->isOrderedVariable(varID) ? split_value :
+        static_cast<double>(split_id);
+    candidate.nan_go_right = nan_go_right;
+    candidate.left_samples.reserve(samples.size());
+    candidate.right_samples.reserve(samples.size());
+    double sum_left = 0;
+    double sum_right = 0;
+    for (size_t sampleID : samples) {
+      if (!isVariableActiveForSample(sampleID, varID)) {
+        continue;
+      }
+      const double value = data->get_x(sampleID, varID);
+      const bool goes_right = std::isnan(value) ? nan_go_right :
+          (data->isOrderedVariable(varID) ? value > split_value :
+              (split_id & (1ULL << (static_cast<size_t>(std::floor(value)) - 1))) != 0);
+      if (goes_right) {
+        candidate.right_samples.push_back(sampleID);
+        sum_right += data->get_y(sampleID, 0);
+      } else {
+        candidate.left_samples.push_back(sampleID);
+        sum_left += data->get_y(sampleID, 0);
+      }
+    }
+    const size_t n_left = candidate.left_samples.size();
+    const size_t n_right = candidate.right_samples.size();
+    if (n_left < min_bucket || n_right < min_bucket) {
+      return;
+    }
+    const double score = sum_left * sum_left / static_cast<double>(n_left) +
+        sum_right * sum_right / static_cast<double>(n_right);
+    candidate.score = score;
+    candidate.decrease = score - (sum_left + sum_right) * (sum_left + sum_right) /
+        static_cast<double>(n_left + n_right);
+    candidate.valid = true;
+    evaluate(candidate);
+  };
+
+  const size_t num_na_directions = active_missing > 0 ? 2 : 1;
+  if (data->isOrderedVariable(varID)) {
+    for (size_t i = 0; i + 1 < values.size(); ++i) {
+      double split_value = (values[i] + values[i + 1]) / 2;
+      if (split_value == values[i + 1]) {
+        split_value = values[i];
+      }
+      for (size_t na_direction = 0; na_direction < num_na_directions; ++na_direction) {
+        evaluate_split(split_value, 0, active_missing > 0 && na_direction == 1);
+      }
+    }
+    return;
+  }
+
+  if (values.size() >= sizeof(size_t) * 8) {
+    return;
+  }
+  const size_t num_local_splits = 1ULL << values.size();
+  for (size_t local_split_id = 1; local_split_id < num_local_splits / 2; ++local_split_id) {
+    size_t split_id = 0;
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (local_split_id & (1ULL << i)) {
+        const size_t factor_id = static_cast<size_t>(std::floor(values[i])) - 1;
+        split_id |= 1ULL << factor_id;
+      }
+    }
+    for (size_t na_direction = 0; na_direction < num_na_directions; ++na_direction) {
+      evaluate_split(0, split_id, active_missing > 0 && na_direction == 1);
+    }
+  }
+}
+
+bool TreeRegression::findBestProjectedSplit(size_t nodeID,
+    const std::vector<size_t>& possible_split_varIDs) {
+  const std::vector<size_t>& samples = projected_node_samples[nodeID];
+  SplitCandidate best;
+  best.decrease = -1;
+  for (size_t varID : possible_split_varIDs) {
+    enumerateProjectedSplits(samples, varID, (*min_bucket)[0],
+        [&best](const SplitCandidate& candidate) {
+      if (candidate.valid && candidate.decrease > 0 &&
+          candidate.decrease > best.decrease) {
+        best = candidate;
+      }
+    });
+  }
+  if (!best.valid) {
+    return false;
+  }
+
+  split_varIDs[nodeID] = best.varID;
+  split_values[nodeID] = best.value;
+  nan_go_right = best.nan_go_right;
+  if (save_node_stats) {
+    split_stats[nodeID] = best.decrease;
+  }
+  if (importance_mode == IMP_GINI || importance_mode == IMP_GINI_CORRECTED) {
+    addImpurityImportance(nodeID, best.varID, best.decrease);
+  }
+  saveSplitVarID(best.varID);
+  return true;
+}
+
 bool TreeRegression::findBestSplitLookahead(size_t nodeID,
     const std::vector<size_t>& possible_split_varIDs, size_t& best_varID, double& best_value,
     double& best_decrease) {
@@ -539,6 +669,36 @@ void TreeRegression::setLookaheadChildSplits(size_t parent_nodeID, size_t left_n
   }
 }
 
+void TreeRegression::setProjectedChildSamples(size_t parent_nodeID, size_t left_nodeID,
+    size_t right_nodeID) {
+  std::vector<size_t>& left_samples = projected_node_samples[left_nodeID];
+  std::vector<size_t>& right_samples = projected_node_samples[right_nodeID];
+  const size_t split_varID = split_varIDs[parent_nodeID];
+  const double split_value = split_values[parent_nodeID];
+  if (child_nodeIDs.size() > 2) {
+    child_nodeIDs[2][parent_nodeID] = nan_go_right ? right_nodeID : left_nodeID;
+  }
+  for (size_t sampleID : projected_node_samples[parent_nodeID]) {
+    if (!isVariableActiveForSample(sampleID, split_varID)) {
+      left_samples.push_back(sampleID);
+      right_samples.push_back(sampleID);
+      continue;
+    }
+    const double value = data->get_x(sampleID, split_varID);
+    bool goes_right = nan_go_right;
+    if (!std::isnan(value)) {
+      if (data->isOrderedVariable(split_varID)) {
+        goes_right = value > split_value;
+      } else {
+        const size_t factor_id = static_cast<size_t>(std::floor(value)) - 1;
+        const size_t split_id = static_cast<size_t>(std::floor(split_value));
+        goes_right = (split_id & (1ULL << factor_id)) != 0;
+      }
+    }
+    (goes_right ? right_samples : left_samples).push_back(sampleID);
+  }
+}
+
 bool TreeRegression::findBestSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs) {
 
   size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
@@ -620,6 +780,212 @@ bool TreeRegression::findBestSplit(size_t nodeID, std::vector<size_t>& possible_
   saveSplitVarID(best_varID);
 
   return false;
+}
+
+std::vector<std::vector<size_t>> TreeRegression::getProjectedFrontiers(size_t sampleID,
+    const Data* prediction_data, std::vector<size_t>* inactive_split_varIDs,
+    std::vector<size_t>* first_projected_parent, size_t* first_projected_parent_depth) const {
+  const double activation_value = prediction_data->get_x(sampleID, activation_variable_id);
+  if (std::isnan(activation_value) || activation_value < 1 ||
+      std::floor(activation_value) != activation_value ||
+      activation_value > hierarchical_variable_groups->size()) {
+    throw std::runtime_error("Activation variable must be a valid non-missing categorical variable.");
+  }
+  const std::vector<size_t>& active_variables =
+      (*hierarchical_variable_groups)[static_cast<size_t>(activation_value) - 1];
+
+  std::vector<std::vector<size_t>> frontiers;
+  std::vector<size_t> current_frontier(1, 0);
+  std::vector<size_t> inactive_variables;
+  frontiers.push_back(current_frontier);
+  size_t depth = 0;
+  while (true) {
+    std::vector<size_t> next_frontier;
+    bool has_internal_nodes = false;
+    for (size_t nodeID : current_frontier) {
+      const bool is_terminal = child_nodeIDs[0][nodeID] == 0 &&
+          child_nodeIDs[1][nodeID] == 0;
+      if (is_terminal) {
+        next_frontier.push_back(nodeID);
+        continue;
+      }
+
+      has_internal_nodes = true;
+      const size_t split_varID = split_varIDs[nodeID];
+      const bool variable_active = split_varID == activation_variable_id ||
+          std::find(active_variables.begin(), active_variables.end(), split_varID) !=
+              active_variables.end();
+      const double value = prediction_data->get_x(sampleID, split_varID);
+      if (!variable_active) {
+        if (inactive_variables.empty() ||
+            std::find(inactive_variables.begin(), inactive_variables.end(), split_varID) ==
+                inactive_variables.end()) {
+          inactive_variables.push_back(split_varID);
+        }
+        if (inactive_variables.size() == 1 && first_projected_parent != 0 &&
+            first_projected_parent->empty()) {
+          *first_projected_parent = current_frontier;
+          if (first_projected_parent_depth != 0) {
+            *first_projected_parent_depth = depth;
+          }
+        }
+        next_frontier.push_back(child_nodeIDs[0][nodeID]);
+        next_frontier.push_back(child_nodeIDs[1][nodeID]);
+      } else if (std::isnan(value)) {
+        next_frontier.push_back(child_nodeIDs.size() > 2 && child_nodeIDs[2][nodeID] != 0 ?
+            child_nodeIDs[2][nodeID] : child_nodeIDs[0][nodeID]);
+      } else if (prediction_data->isOrderedVariable(split_varID)) {
+        next_frontier.push_back(value <= split_values[nodeID] ?
+            child_nodeIDs[0][nodeID] : child_nodeIDs[1][nodeID]);
+      } else {
+        const size_t factor_id = static_cast<size_t>(std::floor(value)) - 1;
+        const size_t split_id = static_cast<size_t>(std::floor(split_values[nodeID]));
+        next_frontier.push_back((split_id & (1ULL << factor_id)) ?
+            child_nodeIDs[1][nodeID] : child_nodeIDs[0][nodeID]);
+      }
+    }
+    if (!has_internal_nodes) {
+      break;
+    }
+    std::sort(next_frontier.begin(), next_frontier.end());
+    next_frontier.erase(std::unique(next_frontier.begin(), next_frontier.end()),
+        next_frontier.end());
+    frontiers.push_back(next_frontier);
+    current_frontier.swap(next_frontier);
+    ++depth;
+  }
+  if (inactive_split_varIDs != 0) {
+    std::sort(inactive_variables.begin(), inactive_variables.end());
+    *inactive_split_varIDs = std::move(inactive_variables);
+  }
+  return frontiers;
+}
+
+void TreeRegression::buildProjectedPredictionCells() {
+  typedef std::pair<size_t, std::vector<size_t>> CellKey;
+  typedef std::pair<std::vector<double>, std::vector<size_t>> CellSums;
+  std::map<CellKey, CellSums> cells;
+  const size_t num_activation_levels = hierarchical_variable_groups->size();
+  for (size_t sampleID : sampleIDs) {
+    const size_t activation_level = static_cast<size_t>(
+        std::floor(data->get_x(sampleID, activation_variable_id))) - 1;
+    const std::vector<std::vector<size_t>> frontiers =
+        getProjectedFrontiers(sampleID, data);
+    for (size_t depth = 0; depth < frontiers.size(); ++depth) {
+      CellSums& cell =
+          cells[CellKey(depth, frontiers[depth])];
+      if (cell.first.empty()) {
+        cell.first.resize(num_activation_levels, 0);
+        cell.second.resize(num_activation_levels, 0);
+      }
+      cell.first[activation_level] += data->get_y(sampleID, 0);
+      ++cell.second[activation_level];
+    }
+  }
+
+  projected_prediction_cells.clear();
+  projected_prediction_cells.reserve(cells.size());
+  for (const auto& cell : cells) {
+    projected_prediction_cells.push_back({cell.first.first, cell.first.second,
+        cell.second.first, cell.second.second});
+  }
+}
+
+void TreeRegression::finalizeTree() {
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    buildProjectedPredictionCells();
+  }
+}
+
+void TreeRegression::predict(const Data* prediction_data, bool oob_prediction) {
+  if (splitrule != HIERARCHICAL_PROJECTED) {
+    Tree::predict(prediction_data, oob_prediction);
+    return;
+  }
+
+  const size_t num_predictions = oob_prediction ?
+      num_samples_oob : prediction_data->getNumRows();
+  prediction_terminal_nodeIDs.resize(num_predictions, 0);
+  projected_prediction_values.resize(num_predictions);
+  projected_prediction_fallbacks.assign(num_predictions, false);
+  for (size_t i = 0; i < num_predictions; ++i) {
+    const size_t sampleID = oob_prediction ? oob_sampleIDs[i] : i;
+    std::vector<size_t> inactive_split_varIDs;
+    std::vector<size_t> first_projected_parent;
+    size_t first_projected_parent_depth = 0;
+    const std::vector<std::vector<size_t>> frontiers = getProjectedFrontiers(
+        sampleID, prediction_data, &inactive_split_varIDs, &first_projected_parent,
+        &first_projected_parent_depth);
+
+    auto prediction_from_cell = [&](const ProjectedCell& cell, bool use_inactive_filter,
+        double& prediction) {
+      double response_sum = 0;
+      size_t sample_count = 0;
+      for (size_t level = 0; level < cell.sample_counts_by_activation.size(); ++level) {
+        if (use_inactive_filter) {
+          const std::vector<size_t>& active_variables = (*hierarchical_variable_groups)[level];
+          bool has_required_variable = false;
+          for (size_t variableID : inactive_split_varIDs) {
+            if (std::find(active_variables.begin(), active_variables.end(), variableID) !=
+                active_variables.end()) {
+              has_required_variable = true;
+              break;
+            }
+          }
+          if (has_required_variable) {
+            continue;
+          }
+        }
+        response_sum += cell.response_sums_by_activation[level];
+        sample_count += cell.sample_counts_by_activation[level];
+      }
+      if (sample_count == 0) {
+        return false;
+      }
+      prediction = response_sum / static_cast<double>(sample_count);
+      return true;
+    };
+
+    bool found = false;
+    for (size_t depth = frontiers.size(); depth > 0; --depth) {
+      const size_t cell_depth = depth - 1;
+      for (const ProjectedCell& cell : projected_prediction_cells) {
+        if (cell.depth == cell_depth && cell.frontier == frontiers[cell_depth]) {
+          if (prediction_from_cell(cell, true, projected_prediction_values[i])) {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (found) {
+        break;
+      }
+    }
+    if (!found && !inactive_split_varIDs.empty()) {
+      for (size_t depth = first_projected_parent_depth + 1; depth > 0; --depth) {
+        const size_t cell_depth = depth - 1;
+        const std::vector<size_t>& parent_frontier = cell_depth == first_projected_parent_depth ?
+            first_projected_parent : frontiers[cell_depth];
+        for (const ProjectedCell& cell : projected_prediction_cells) {
+          if (cell.depth == cell_depth && cell.frontier == parent_frontier &&
+              prediction_from_cell(cell, false, projected_prediction_values[i])) {
+            found = true;
+            projected_prediction_fallbacks[i] = true;
+            break;
+          }
+        }
+        if (found) {
+          break;
+        }
+      }
+    }
+    if (!found) {
+      throw std::runtime_error("No in-bag observations match a projected prediction region.");
+    }
+    if (!frontiers.empty() && !frontiers.back().empty()) {
+      prediction_terminal_nodeIDs[i] = frontiers.back().front();
+    }
+  }
 }
 
 void TreeRegression::findBestSplitValueSmallQ(size_t nodeID, size_t varID, double sum_node, size_t num_samples_node,
@@ -1746,7 +2112,14 @@ void TreeRegression::findBestSplitValueNanLargeQ(size_t nodeID, size_t varID, do
 
 void TreeRegression::addImpurityImportance(size_t nodeID, size_t varID, double decrease) {
 
-  size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    size_t tempvarID = data->getUnpermutedVarID(varID);
+    (*variable_importance)[tempvarID] += decrease;
+    return;
+  }
+
+  size_t num_samples_node = splitrule == HIERARCHICAL_PROJECTED ?
+      projected_node_samples[nodeID].size() : end_pos[nodeID] - start_pos[nodeID];
 
   double best_decrease = decrease;
   if (splitrule != MAXSTAT) {

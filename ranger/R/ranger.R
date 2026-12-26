@@ -92,6 +92,7 @@
 ##' Hierarchical models can be requested with \code{activation.var} and \code{hierarchical.variable.groups}.
 ##' The activation variable must be categorical and have no missing values. At a node containing multiple activation values, the activation variable and predictors shared by all those values are eligible for splitting. Once a node contains one activation value, only the predictors assigned to that value are eligible. The usual tree stopping rules apply at every node.
 ##' Set \code{hierarchical.split.lookahead = TRUE} to compare candidate regression trees with four leaves at mixed-activation nodes. The usual \code{mtry} and hierarchical eligibility rules apply at each candidate split; the selected child splits are used before the tree continues growing normally. Lookahead is applied at most once along each root-to-leaf path; descendants of a successful lookahead grow greedily. If no valid four-leaf candidate is available, the usual greedy split is used. The exhaustive split search can substantially increase training time, and this option cannot be combined with regularization.
+##' Set \code{hierarchical.projected.splitting = TRUE} to use regime-specific predictors at mixed-activation nodes. Candidate thresholds and split scores use only observations for which the predictor is active; observations for which it is inactive project through both children. Predictions use matching projected regions and average only training peers whose activation regimes do not use variables unavailable to the query. If no such peers are available, prediction backs off to an unfiltered mean at the first projected parent; \code{prediction.fallback} marks affected predictions. Projected MDA modes \code{"sobolMDA"} and \code{"hierarchical_sobolMDA"} are supported. The Z score projects over explicit Z splits while retaining each observation's activation-dependent predictor availability, so it measures Z's explicit split contribution only; it does not permute Z or measure its effect through changing availability. \code{"sobolMDA_oob_imputed"} is not supported for this method. This is a separate regression method and cannot be combined with lookahead, regularization, permutation-based importance, or quantile regression. Terminal-node predictions and \code{treeInfo} are unavailable because predictions depend on projected regions rather than a single terminal node.
 ##' Activation splits use the standard response-based split criterion and can separate any subset of the activation levels. Impurity importance and \code{node.stats} are available in hierarchical mode.
 ##' When \code{mtry} is left at its default, its value is recalculated at each hierarchical node using the usual task-specific square-root rule applied to the eligible predictors. An explicitly supplied \code{mtry} remains fixed and is capped by the number of eligible predictors.
 ##' Projected Sobol-MDA branches at splits on the target variable only. It is available for regression forests with or without hierarchical variables and requires OOB error computation. The \code{"hierarchical_sobolMDA"} mode additionally branches at predictors missing for each OOB observation and falls back to broader projected regions when needed. The \code{"sobolMDA_oob_imputed"} mode requires \code{activation.var}; for its projected activation-variable score, missing predictor values are independently resampled from observed training values for each tree's projected regions, while only OOB observations contribute to the score. It also returns \code{variable.importance.baseline}, the projected scores from the same forest without this imputation.
@@ -162,6 +163,7 @@
 ##' @param activation.var Name of a factor or character predictor that must be split by the best response-based categorical partition until each node contains a single activation value.
 ##' @param hierarchical.variable.groups Named list mapping each activation value to the predictor names allowed below that branch. Requires \code{activation.var}.
 ##' @param hierarchical.split.lookahead Use two-level lookahead at nodes containing multiple activation values. Regression and hierarchical predictors are required. Lookahead is used at most once per root-to-leaf path. The search is exhaustive over candidate split points and can substantially increase training time. Not available with regularization.
+##' @param hierarchical.projected.splitting Use projected routing for hierarchical regression splits, allowing predictors active in only some activation regimes to split mixed-regime nodes. Split candidates and scores use only observations for which the predictor is active. Predictions average matching training peers with compatible variable availability; an unfiltered first-projected-parent fallback is marked by \code{prediction.fallback}. Supports projected MDA modes \code{"sobolMDA"} and \code{"hierarchical_sobolMDA"}. The Z score measures its explicit split contribution while retaining observed activation-dependent predictor availability; \code{"sobolMDA_oob_imputed"} is not supported. Not available with lookahead, regularization, permutation-based importance, or quantile regression. Terminal-node predictions and \code{treeInfo} are unavailable because predictions depend on projected regions rather than a single terminal node.
 ##' @param ... Further arguments passed to or from other methods (currently ignored).
 ##' @return Object of class \code{ranger} with elements
 ##'   \item{\code{forest}}{Saved forest (If write.forest set to TRUE). Note that the variable IDs in the \code{split.varIDs} object do not necessarily represent the column number in R.}
@@ -269,7 +271,8 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
                    dependent.variable.name = NULL, status.variable.name = NULL, 
                    classification = NULL, x = NULL, y = NULL, 
                    activation.var = NULL, hierarchical.variable.groups = NULL,
-                   hierarchical.split.lookahead = FALSE, ...) {
+                   hierarchical.split.lookahead = FALSE,
+                   hierarchical.projected.splitting = FALSE, ...) {
   
   ## Handle ... arguments
   if (length(list(...)) > 0) {
@@ -401,6 +404,11 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
       length(hierarchical.split.lookahead) != 1L ||
       is.na(hierarchical.split.lookahead)) {
     stop("Error: hierarchical.split.lookahead must be TRUE or FALSE.")
+  }
+  if (!is.logical(hierarchical.projected.splitting) ||
+      length(hierarchical.projected.splitting) != 1L ||
+      is.na(hierarchical.projected.splitting)) {
+    stop("Error: hierarchical.projected.splitting must be TRUE or FALSE.")
   }
   
   ## Check missing values
@@ -999,6 +1007,30 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     }
     splitrule.num <- 9
   }
+  if (hierarchical.projected.splitting) {
+    if (treetype != 3) {
+      stop("Error: hierarchical.projected.splitting is only available for regression.")
+    }
+    if (is.null(activation.var)) {
+      stop("Error: hierarchical.projected.splitting requires activation.var.")
+    }
+    if (splitrule != "variance") {
+      stop("Error: hierarchical.projected.splitting requires splitrule = 'variance'.")
+    }
+    if (hierarchical.split.lookahead) {
+      stop("Error: hierarchical.projected.splitting cannot be combined with hierarchical.split.lookahead.")
+    }
+    if (quantreg) {
+      stop("Error: hierarchical.projected.splitting is not available with quantreg.")
+    }
+    if (use.regularization.factor) {
+      stop("Error: hierarchical.projected.splitting cannot be combined with regularization.factor.")
+    }
+    if (importance.mode %in% c(2, 3, 5, 6, 9)) {
+      stop("Error: hierarchical.projected.splitting supports only importance = 'none', 'impurity', 'sobolMDA', or 'hierarchical_sobolMDA'.")
+    }
+    splitrule.num <- 10
+  }
   
   ## Maxstat splitting
   if (alpha < 0 || alpha > 1) {
@@ -1271,6 +1303,10 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     if (!is.null(activation.var)) {
       result$forest$activation.var <- activation.var
       result$forest$activation.levels <- activation.levels
+      result$forest$hierarchical.variable.groups <- hierarchical.variable.groups
+    }
+    if (hierarchical.projected.splitting) {
+      result$forest$hierarchical.projected.splitting <- TRUE
     }
     result$forest$independent.variable.names <- independent.variable.names
     result$forest$treetype <- result$treetype

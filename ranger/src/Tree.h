@@ -49,7 +49,7 @@ public:
 
   void grow(std::vector<double>* variable_importance);
 
-  void predict(const Data* prediction_data, bool oob_prediction);
+  virtual void predict(const Data* prediction_data, bool oob_prediction);
 
   void computePermutationImportance(std::vector<double>& forest_importance, std::vector<double>& forest_variance,
       std::vector<double>& forest_importance_casewise);
@@ -58,6 +58,7 @@ public:
 
   void appendToFile(std::ofstream& file);
   virtual void appendToFileInternal(std::ofstream& file) = 0;
+  virtual void finalizeTree() {}
 
   const std::vector<std::vector<size_t>>& getChildNodeIDs() const {
     return child_nodeIDs;
@@ -95,7 +96,9 @@ protected:
   bool prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs);
   bool prepareHierarchicalSplit(const std::vector<size_t>& node_samples,
       std::vector<size_t>& possible_split_varIDs);
-
+  bool isVariableActiveForSample(size_t sampleID, size_t variableID) const;
+  virtual void setProjectedChildSamples(size_t parent_nodeID, size_t left_nodeID,
+      size_t right_nodeID) {}
   bool splitNode(size_t nodeID);
   virtual bool splitNodeInternal(size_t nodeID, std::vector<size_t>& possible_split_varIDs) = 0;
   virtual void setLookaheadChildSplits(size_t, size_t, size_t) {}
@@ -207,6 +210,7 @@ protected:
   // For each node a vector with start and end positions
   std::vector<size_t> start_pos;
   std::vector<size_t> end_pos;
+  std::vector<std::vector<size_t>> projected_node_samples;
 
   // IDs of OOB individuals, sorted
   std::vector<size_t> oob_sampleIDs;

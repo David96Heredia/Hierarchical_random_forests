@@ -55,6 +55,7 @@ Object of class \code{ranger.prediction} with elements
       \code{num.independent.variables} \tab Number of independent variables. \cr
       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr
       \code{num.samples}     \tab Number of samples.
+      \code{prediction.fallback} \tab Logical vector marking projected hierarchical predictions that used an unfiltered first-projected-parent fallback.
   }
 }
 \description{

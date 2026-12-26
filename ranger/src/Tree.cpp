@@ -140,6 +140,9 @@ void Tree::grow(std::vector<double>* variable_importance) {
   // Init start and end positions
   start_pos[0] = 0;
   end_pos[0] = sampleIDs.size();
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    projected_node_samples[0] = sampleIDs;
+  }
 
   // While not all nodes terminal, split next node
   size_t num_open_nodes = 1;
@@ -162,11 +165,15 @@ void Tree::grow(std::vector<double>* variable_importance) {
     ++i;
   }
 
+  finalizeTree();
+
   if (importance_mode != IMP_SOBOL_MDA && importance_mode != IMP_HIERARCHICAL_SOBOL_MDA &&
       importance_mode != IMP_SOBOL_MDA_OOB_IMPUTED) {
     sampleIDs.clear();
   }
 
+  projected_node_samples.clear();
+  projected_node_samples.shrink_to_fit();
   sampleIDs.shrink_to_fit();
   cleanUpInternal();
 }
@@ -350,9 +357,13 @@ and collect the variable (IDs) of all the ones in common*/
 /* This happens in each node*/
 bool Tree::prepareHierarchicalSplit(size_t nodeID, std::vector<size_t>& possible_split_varIDs) {
   std::vector<size_t> node_samples;
-  node_samples.reserve(end_pos[nodeID] - start_pos[nodeID]);
-  for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
-    node_samples.push_back(sampleIDs[pos]);
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    node_samples = projected_node_samples[nodeID];
+  } else {
+    node_samples.reserve(end_pos[nodeID] - start_pos[nodeID]);
+    for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
+      node_samples.push_back(sampleIDs[pos]);
+    }
   }
   return prepareHierarchicalSplit(node_samples, possible_split_varIDs);
 }
@@ -399,6 +410,13 @@ bool Tree::prepareHierarchicalSplit(const std::vector<size_t>& node_samples,
     if (first_level) {
       allowed_variables = group; /*If this level is the first one, we stract its groups of variables first*/
       first_level = false;
+    } else if (splitrule == HIERARCHICAL_PROJECTED) {
+      for (size_t variableID : group) {
+        if (std::find(allowed_variables.begin(), allowed_variables.end(), variableID) ==
+            allowed_variables.end()) {
+          allowed_variables.push_back(variableID);
+        }
+      }
     } else { /*Otherwise, if it is not the first one (so we look at another level)*/
       std::vector<size_t> shared_variables; /*New allowed variables, after comparing allowed_variables with the ones in the current group*/
       for (size_t variableID : allowed_variables) { /*For each allowed variable,*/
@@ -483,6 +501,24 @@ bool Tree::prepareHierarchicalSplit(const std::vector<size_t>& node_samples,
   return false;
 }
 
+bool Tree::isVariableActiveForSample(size_t sampleID, size_t variableID) const {
+  if (variableID == activation_variable_id) {
+    return true;
+  }
+  if (activation_variable_id >= data->getNumCols() || hierarchical_variable_groups == 0) {
+    throw std::runtime_error("Invalid hierarchical variable configuration.");
+  }
+  const double activation_value = data->get_x(sampleID, activation_variable_id);
+  if (std::isnan(activation_value) || activation_value < 1 ||
+      std::floor(activation_value) != activation_value ||
+      activation_value > hierarchical_variable_groups->size()) {
+    throw std::runtime_error("Activation variable must be a valid non-missing categorical variable.");
+  }
+  const std::vector<size_t>& group =
+      (*hierarchical_variable_groups)[static_cast<size_t>(activation_value) - 1];
+  return std::find(group.begin(), group.end(), variableID) != group.end();
+}
+
 bool Tree::splitNode(size_t nodeID) {
   
   // Select random subset of variables to possibly split at
@@ -519,6 +555,13 @@ bool Tree::splitNode(size_t nodeID) {
   start_pos[right_child_nodeID] = end_pos[nodeID];
 
   setLookaheadChildSplits(nodeID, left_child_nodeID, right_child_nodeID);
+
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    setProjectedChildSamples(nodeID, left_child_nodeID, right_child_nodeID);
+    start_pos[left_child_nodeID] = end_pos[left_child_nodeID] = 0;
+    start_pos[right_child_nodeID] = end_pos[right_child_nodeID] = 0;
+    return false;
+  }
 
   // For each sample in node, assign to left or right child
   if (data->isOrderedVariable(split_varID)) {
@@ -588,6 +631,7 @@ void Tree::createEmptyNode() {
   }
   start_pos.push_back(0);
   end_pos.push_back(0);
+  projected_node_samples.emplace_back();
   
   if (save_node_stats) {
     num_samples_nodes.push_back(0);
@@ -655,6 +699,160 @@ std::vector<std::vector<double>> Tree::predictProjectedTree(bool hierarchical_pr
     bool impute_activation_projection) {
   const size_t num_variables = data->getNumCols();
   const double missing_prediction = std::numeric_limits<double>::quiet_NaN();
+
+  if (splitrule == HIERARCHICAL_PROJECTED) {
+    std::vector<std::vector<double>> predictions(num_variables,
+        std::vector<double>(num_samples, missing_prediction));
+    std::map<size_t, size_t> inbag_counts_by_sample;
+    for (size_t sampleID : sampleIDs) {
+      ++inbag_counts_by_sample[sampleID];
+    }
+    if (inbag_counts_by_sample.empty()) {
+      throw std::runtime_error("Projected importance requires in-bag observations.");
+    }
+
+    for (size_t projected_varID = 0; projected_varID < num_variables; ++projected_varID) {
+      std::map<std::vector<size_t>, std::vector<size_t>> oob_samples_by_mask;
+      for (size_t sampleID : oob_sampleIDs) {
+        std::vector<size_t> ignored_variables(1, projected_varID);
+        if (hierarchical_projection) {
+          for (size_t variableID = 0; variableID < num_variables; ++variableID) {
+            if (std::isnan(data->get_x(sampleID, variableID))) {
+              ignored_variables.push_back(variableID);
+            }
+          }
+        }
+        std::sort(ignored_variables.begin(), ignored_variables.end());
+        ignored_variables.erase(std::unique(ignored_variables.begin(), ignored_variables.end()),
+            ignored_variables.end());
+        oob_samples_by_mask[ignored_variables].push_back(sampleID);
+      }
+
+      for (const auto& mask_and_samples : oob_samples_by_mask) {
+        const std::vector<size_t>& ignored_variables = mask_and_samples.first;
+        typedef std::pair<std::vector<double>, std::vector<size_t>> ProjectedCellSums;
+        std::vector<std::map<std::vector<size_t>, ProjectedCellSums>> cells_by_depth;
+
+        auto get_projected_frontiers = [&](size_t sampleID) {
+          std::vector<std::vector<size_t>> frontiers;
+          std::vector<size_t> current_frontier(1, 0);
+          bool has_internal_nodes = true;
+          while (has_internal_nodes) {
+            std::vector<size_t> next_frontier;
+            has_internal_nodes = false;
+            for (size_t nodeID : current_frontier) {
+              const bool is_terminal = child_nodeIDs[0][nodeID] == 0 &&
+                  child_nodeIDs[1][nodeID] == 0;
+              if (is_terminal) {
+                next_frontier.push_back(nodeID);
+                continue;
+              }
+
+              has_internal_nodes = true;
+              const size_t split_varID = split_varIDs[nodeID];
+              if (std::binary_search(ignored_variables.begin(), ignored_variables.end(),
+                      split_varID) ||
+                  !isVariableActiveForSample(sampleID, split_varID)) {
+                next_frontier.push_back(child_nodeIDs[0][nodeID]);
+                next_frontier.push_back(child_nodeIDs[1][nodeID]);
+              } else {
+                next_frontier.push_back(getChildID(sampleID, nodeID, split_varID));
+              }
+            }
+            std::sort(next_frontier.begin(), next_frontier.end());
+            next_frontier.erase(std::unique(next_frontier.begin(), next_frontier.end()),
+                next_frontier.end());
+            frontiers.push_back(next_frontier);
+            current_frontier.swap(next_frontier);
+          }
+          return frontiers;
+        };
+
+        for (const auto& sample_and_count : inbag_counts_by_sample) {
+          const std::vector<std::vector<size_t>> frontiers =
+              get_projected_frontiers(sample_and_count.first);
+          for (size_t depth = 0; depth < frontiers.size(); ++depth) {
+            if (cells_by_depth.size() <= depth) {
+              cells_by_depth.resize(depth + 1);
+            }
+            ProjectedCellSums& cell = cells_by_depth[depth][frontiers[depth]];
+            if (cell.first.empty()) {
+              cell.first.resize(hierarchical_variable_groups->size(), 0);
+              cell.second.resize(hierarchical_variable_groups->size(), 0);
+            }
+            const size_t activation_level = static_cast<size_t>(
+                std::floor(data->get_x(sample_and_count.first, activation_variable_id))) - 1;
+            cell.first[activation_level] +=
+                data->get_y(sample_and_count.first, 0) * sample_and_count.second;
+            cell.second[activation_level] += sample_and_count.second;
+          }
+        }
+
+        for (size_t sampleID : mask_and_samples.second) {
+          const std::vector<std::vector<size_t>> frontiers =
+              get_projected_frontiers(sampleID);
+          auto prediction_from_cell = [&](const ProjectedCellSums& cell, bool filter_inactive,
+              double& prediction) {
+            double response_sum = 0;
+            size_t sample_count = 0;
+            for (size_t level = 0; level < cell.second.size(); ++level) {
+              bool has_required_variable = false;
+              if (filter_inactive) {
+                for (size_t variableID : ignored_variables) {
+                  if (isVariableActiveForSample(sampleID, variableID)) {
+                    continue;
+                  }
+                  const std::vector<size_t>& active_variables =
+                      (*hierarchical_variable_groups)[level];
+                  if (std::find(active_variables.begin(), active_variables.end(), variableID) !=
+                      active_variables.end()) {
+                    has_required_variable = true;
+                    break;
+                  }
+                }
+              }
+              if (!has_required_variable) {
+                response_sum += cell.first[level];
+                sample_count += cell.second[level];
+              }
+            }
+            if (sample_count == 0) {
+              return false;
+            }
+            prediction = response_sum / static_cast<double>(sample_count);
+            return true;
+          };
+          bool found = false;
+          for (size_t depth = frontiers.size(); depth > 0; --depth) {
+            const size_t current_depth = depth - 1;
+            if (current_depth >= cells_by_depth.size()) {
+              continue;
+            }
+            const auto cell = cells_by_depth[current_depth].find(frontiers[current_depth]);
+            if (cell != cells_by_depth[current_depth].end() &&
+                prediction_from_cell(cell->second, true, predictions[projected_varID][sampleID])) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            for (size_t depth = frontiers.size(); depth > 0; --depth) {
+              const size_t current_depth = depth - 1;
+              if (current_depth >= cells_by_depth.size()) {
+                continue;
+              }
+              const auto cell = cells_by_depth[current_depth].find(frontiers[current_depth]);
+              if (cell != cells_by_depth[current_depth].end() &&
+                  prediction_from_cell(cell->second, false, predictions[projected_varID][sampleID])) {
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    return predictions;
+  }
 
   std::vector<std::vector<double>> imputed_projection_values;
   if (impute_activation_projection) {

@@ -31,7 +31,18 @@ public:
 
   void loadForest(size_t num_trees, std::vector<std::vector<std::vector<size_t>> >& forest_child_nodeIDs,
       std::vector<std::vector<size_t>>& forest_split_varIDs, std::vector<std::vector<double>>& forest_split_values,
-      std::vector<bool>& is_ordered_variable);
+      std::vector<bool>& is_ordered_variable,
+      const std::vector<std::vector<size_t>>& projected_cell_depths,
+      const std::vector<std::vector<std::vector<size_t>>>& projected_cell_frontiers,
+      const std::vector<std::vector<std::vector<double>>>& projected_cell_response_sums,
+      const std::vector<std::vector<std::vector<size_t>>>& projected_cell_sample_counts);
+  void getProjectedPredictionCells(std::vector<std::vector<size_t>>& depths,
+      std::vector<std::vector<std::vector<size_t>>>& frontiers,
+      std::vector<std::vector<std::vector<double>>>& response_sums,
+      std::vector<std::vector<std::vector<size_t>>>& sample_counts) const;
+  const std::vector<bool>& getProjectedPredictionFallbacks() const {
+    return projected_prediction_fallbacks;
+  }
 
 private:
   void initInternal() override;
@@ -46,8 +57,10 @@ private:
   void loadFromFileInternal(std::ifstream& infile) override;
 
 private:
+  bool getTreePredictionFallback(size_t tree_idx, size_t sample_idx) const;
   double getTreePrediction(size_t tree_idx, size_t sample_idx) const;
   size_t getTreePredictionTerminalNodeID(size_t tree_idx, size_t sample_idx) const;
+  std::vector<bool> projected_prediction_fallbacks;
 };
 
 } // namespace ranger

@@ -28,6 +28,122 @@ test_that("mixed activation nodes can split on shared predictors", {
   expect_true(any(root.ids == shared.id))
 })
 
+test_that("projected splitting uses active values and predicts from matching frontiers", {
+  dat <- data.frame(
+    Z = factor(rep(c("A", "B"), each = 4), levels = c("A", "B")),
+    xA = c(0.1, 0.2, 0.8, 0.9, rep(NA_real_, 4)),
+    y = c(0, 0, 10, 10, rep(5, 4))
+  )
+  groups <- list(A = "xA", B = character(0))
+  fit <- ranger(
+    y ~ ., data = dat, num.trees = 1, mtry = 1, replace = FALSE,
+    sample.fraction = 1, max.depth = 1, min.node.size = 1, min.bucket = 1,
+    oob.error = FALSE, activation.var = "Z",
+    hierarchical.variable.groups = groups,
+    hierarchical.projected.splitting = TRUE, seed = 12, num.threads = 1,
+    verbose = FALSE
+  )
+
+  root_split_name <- fit$forest$independent.variable.names[
+    fit$forest$split.varIDs[[1]][1] + 1L
+  ]
+  expect_identical(root_split_name, "xA")
+  prediction <- predict(fit, dat)
+  expect_equal(prediction$predictions, dat$y)
+  expect_false(any(prediction$prediction.fallback))
+
+  altered_inactive_responses <- dat
+  altered_inactive_responses$y[dat$Z == "B"] <- c(100, -100, 100, -100)
+  altered_fit <- ranger(
+    y ~ ., data = altered_inactive_responses, num.trees = 1, mtry = 1,
+    replace = FALSE, sample.fraction = 1, max.depth = 1, min.node.size = 1,
+    min.bucket = 1, oob.error = FALSE, activation.var = "Z",
+    hierarchical.variable.groups = groups,
+    hierarchical.projected.splitting = TRUE, seed = 12, num.threads = 1,
+    verbose = FALSE
+  )
+  expect_identical(altered_fit$forest$split.varIDs, fit$forest$split.varIDs)
+  expect_identical(altered_fit$forest$split.values[[1]][1], fit$forest$split.values[[1]][1])
+
+  newdata <- dat
+  newdata$xA[newdata$Z == "B"] <- c(0.9, 0.1, 0.9, 0.1)
+  newdata_prediction <- predict(fit, newdata)
+  expect_equal(newdata_prediction$predictions, dat$y)
+  expect_false(any(newdata_prediction$prediction.fallback))
+  expect_error(predict(fit, dat, type = "terminalNodes"), "not available")
+  expect_error(treeInfo(fit, 1), "not available")
+})
+
+test_that("projected predictions mark the unfiltered parent fallback", {
+  train <- data.frame(
+    Z = factor(rep("A", 4), levels = c("A", "B")),
+    xA = c(0.1, 0.2, 0.8, 0.9),
+    y = c(0, 0, 10, 10)
+  )
+  groups <- list(A = "xA", B = character(0))
+  fit <- ranger(
+    y ~ ., data = train, num.trees = 1, mtry = 1, replace = FALSE,
+    sample.fraction = 1, max.depth = 1, min.node.size = 1, min.bucket = 1,
+    oob.error = FALSE, activation.var = "Z",
+    hierarchical.variable.groups = groups,
+    hierarchical.projected.splitting = TRUE, seed = 31, num.threads = 1,
+    verbose = FALSE
+  )
+  query <- data.frame(
+    Z = factor("B", levels = c("A", "B")), xA = NA_real_, y = 0
+  )
+
+  prediction <- predict(fit, query)
+  expect_equal(prediction$predictions, 5)
+  expect_identical(prediction$prediction.fallback, TRUE)
+})
+
+test_that("projected splitting supports projected MDA", {
+  set.seed(23)
+  n <- 90
+  Z <- factor(rep(c("A", "B", "C"), each = n / 3), levels = c("A", "B", "C"))
+  xA <- rnorm(n)
+  xB <- rnorm(n)
+  xC <- rnorm(n)
+  dat <- data.frame(
+    Z = Z,
+    xA = ifelse(Z == "A", xA, NA_real_),
+    xB = ifelse(Z == "B", xB, NA_real_),
+    xC = ifelse(Z == "C", xC, NA_real_),
+    y = ifelse(Z == "A", xA, ifelse(Z == "B", xB, xC))
+  )
+  groups <- list(A = "xA", B = "xB", C = "xC")
+
+  for (importance in c("sobolMDA", "hierarchical_sobolMDA")) {
+    fit <- ranger(
+      y ~ ., data = dat, num.trees = 20, activation.var = "Z",
+      always.split.variables = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, importance = importance,
+      seed = 24, num.threads = 1, verbose = FALSE
+    )
+    expect_named(fit$variable.importance, c("Z", "xA", "xB", "xC"))
+    expect_true(all(is.finite(fit$variable.importance)))
+  }
+
+  complete_dat <- data.frame(Z = Z, xA = xA, xB = xB, xC = xC, y = dat$y)
+  changed_inactive_values <- complete_dat
+  changed_inactive_values$xA[Z != "A"] <- changed_inactive_values$xA[Z != "A"] + 100
+  changed_inactive_values$xB[Z != "B"] <- changed_inactive_values$xB[Z != "B"] - 100
+  changed_inactive_values$xC[Z != "C"] <- changed_inactive_values$xC[Z != "C"] + 50
+  fit_direct_z <- function(data) {
+    ranger(
+      y ~ ., data = data, num.trees = 20, activation.var = "Z",
+      always.split.variables = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, importance = "sobolMDA",
+      seed = 25, num.threads = 1, verbose = FALSE
+    )
+  }
+  expect_equal(
+    fit_direct_z(complete_dat)$variable.importance[["Z"]],
+    fit_direct_z(changed_inactive_values)$variable.importance[["Z"]]
+  )
+})
+
 test_that("lookahead compares mixed-node subtrees and applies child splits", {
   set.seed(101)
   n <- 400
@@ -366,6 +482,48 @@ test_that("lookahead validates its model and split rule requirements", {
       hierarchical.split.lookahead = 1
     ),
     "must be TRUE or FALSE"
+  )
+})
+
+test_that("projected splitting validates its supported configuration", {
+  dat <- data.frame(
+    Z = factor(rep(c("A", "B"), each = 20)),
+    x = rnorm(40),
+    y = rnorm(40)
+  )
+  groups <- list(A = "x", B = "x")
+
+  expect_error(
+    ranger(y ~ x, dat, hierarchical.projected.splitting = TRUE),
+    "requires activation.var"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, hierarchical.split.lookahead = TRUE
+    ),
+    "cannot be combined with hierarchical.split.lookahead"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, importance = "permutation"
+    ),
+    "supports only importance"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, importance = "sobolMDA_oob_imputed"
+    ),
+    "supports only importance"
+  )
+  expect_error(
+    ranger(
+      y ~ ., dat, activation.var = "Z", hierarchical.variable.groups = groups,
+      hierarchical.projected.splitting = TRUE, quantreg = TRUE
+    ),
+    "not available with quantreg"
   )
 })
 

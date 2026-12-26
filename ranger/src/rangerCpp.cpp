@@ -188,7 +188,26 @@ Rcpp::List rangerCpp(uint treetype, Rcpp::NumericMatrix& input_x, Rcpp::NumericM
             is_ordered);
       } else if (treetype == TREE_REGRESSION) {
         auto& temp = dynamic_cast<ForestRegression&>(*forest);
-        temp.loadForest(num_trees, child_nodeIDs, split_varIDs, split_values, is_ordered);
+        std::vector<std::vector<size_t>> projected_cell_depths;
+        std::vector<std::vector<std::vector<size_t>>> projected_cell_frontiers;
+        std::vector<std::vector<std::vector<double>>> projected_cell_response_sums;
+        std::vector<std::vector<std::vector<size_t>>> projected_cell_sample_counts;
+        if (splitrule == HIERARCHICAL_PROJECTED) {
+          projected_cell_depths = Rcpp::as<std::vector<std::vector<size_t>>>(
+              loaded_forest["projected.cell.depths"]);
+          projected_cell_frontiers =
+              Rcpp::as<std::vector<std::vector<std::vector<size_t>>>>(
+                  loaded_forest["projected.cell.frontiers"]);
+          projected_cell_response_sums =
+              Rcpp::as<std::vector<std::vector<std::vector<double>>>>(
+                  loaded_forest["projected.cell.response.sums"]);
+          projected_cell_sample_counts =
+              Rcpp::as<std::vector<std::vector<std::vector<size_t>>>>(
+                  loaded_forest["projected.cell.sample.counts"]);
+        }
+        temp.loadForest(num_trees, child_nodeIDs, split_varIDs, split_values, is_ordered,
+            projected_cell_depths, projected_cell_frontiers, projected_cell_response_sums,
+            projected_cell_sample_counts);
       } else if (treetype == TREE_SURVIVAL) {
         std::vector<std::vector<std::vector<double>> > chf = loaded_forest["chf"];
         std::vector<double> unique_timepoints = loaded_forest["unique.death.times"];
@@ -240,6 +259,10 @@ Rcpp::List rangerCpp(uint treetype, Rcpp::NumericMatrix& input_x, Rcpp::NumericM
       }
     } else {
       result.push_back(forest->getPredictions(), "predictions");
+    }
+    if (prediction_mode && splitrule == HIERARCHICAL_PROJECTED) {
+      auto& temp = dynamic_cast<ForestRegression&>(*forest);
+      result.push_back(temp.getProjectedPredictionFallbacks(), "prediction.fallback");
     }
 
     // Return output
@@ -307,6 +330,19 @@ Rcpp::List rangerCpp(uint treetype, Rcpp::NumericMatrix& input_x, Rcpp::NumericM
       } else if (treetype == TREE_REGRESSION) {
         if (node_stats) {
           forest_object.push_back(forest->getNodePredictions(), "node.predictions");
+        }
+        if (splitrule == HIERARCHICAL_PROJECTED) {
+          auto& temp = dynamic_cast<ForestRegression&>(*forest);
+          std::vector<std::vector<size_t>> projected_cell_depths;
+          std::vector<std::vector<std::vector<size_t>>> projected_cell_frontiers;
+          std::vector<std::vector<std::vector<double>>> projected_cell_response_sums;
+          std::vector<std::vector<std::vector<size_t>>> projected_cell_sample_counts;
+          temp.getProjectedPredictionCells(projected_cell_depths, projected_cell_frontiers,
+              projected_cell_response_sums, projected_cell_sample_counts);
+          forest_object.push_back(projected_cell_depths, "projected.cell.depths");
+          forest_object.push_back(projected_cell_frontiers, "projected.cell.frontiers");
+          forest_object.push_back(projected_cell_response_sums, "projected.cell.response.sums");
+          forest_object.push_back(projected_cell_sample_counts, "projected.cell.sample.counts");
         }
       } else if (treetype == TREE_PROBABILITY) {
         auto& temp = dynamic_cast<ForestProbability&>(*forest);

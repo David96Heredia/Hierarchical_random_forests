@@ -62,6 +62,7 @@
 ##'       \code{num.independent.variables} \tab Number of independent variables. \cr
 ##'       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr
 ##'       \code{num.samples}     \tab Number of samples.
+##'       \code{prediction.fallback} \tab Logical vector marking projected hierarchical predictions that used an unfiltered first-projected-parent fallback.
 ##'   }
 ##' @references
 ##' \itemize{
@@ -161,6 +162,9 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
   if (type == "se" && is.null(inbag.counts)) {
     stop("Error: No saved inbag counts in ranger object. Please set keep.inbag=TRUE when calling ranger.")
   }
+  if (isTRUE(forest$hierarchical.projected.splitting) && type == "terminalNodes") {
+    stop("Error: terminalNodes prediction is not available for projected hierarchical forests.")
+  }
   
   ## Set predict.all if type is "se"
   if (type == "se") {
@@ -254,7 +258,7 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
   unordered.factor.variables <- c("0", "0")
   use.unordered.factor.variables <- FALSE
   save.memory <- FALSE
-  splitrule <- 1
+  splitrule <- if (isTRUE(forest$hierarchical.projected.splitting)) 10 else 1
   alpha <- 0
   minprop <- 0
   poisson.tau <- 1
@@ -274,6 +278,14 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
   regularization.factor <- c(0, 0)
   use.regularization.factor <- FALSE
   regularization.usedepth <- FALSE
+  activation.variable.id <- 0L
+  hierarchical.variable.groups.cpp <- list()
+  if (isTRUE(forest$hierarchical.projected.splitting)) {
+    activation.variable.id <- match(forest$activation.var, forest$independent.variable.names)
+    hierarchical.variable.groups.cpp <- lapply(forest$activation.levels, function(level) {
+      match(forest$hierarchical.variable.groups[[level]], forest$independent.variable.names)
+    })
+  }
   node.stats <- FALSE
   time.interest <- c(0, 0)
   use.time.interest <- FALSE
@@ -301,7 +313,8 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
                       prediction.type, num.random.splits, sparse.x, use.sparse.data,
                       order.snps, oob.error, max.depth, inbag, use.inbag, 
                       regularization.factor, use.regularization.factor, regularization.usedepth, 
-                      node.stats, time.interest, use.time.interest, any.na, 0L, list())
+                      node.stats, time.interest, use.time.interest, any.na,
+                      activation.variable.id, hierarchical.variable.groups.cpp)
 
   if (length(result) == 0) {
     stop("User interrupt or internal error.")
@@ -484,6 +497,7 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
 ##'       \code{num.independent.variables} \tab Number of independent variables. \cr
 ##'       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr
 ##'       \code{num.samples}     \tab Number of samples.
+##'       \code{prediction.fallback} \tab Logical vector marking projected hierarchical predictions that used an unfiltered first-projected-parent fallback.
 ##'   }
 ##' @examples
 ##' ## Classification forest

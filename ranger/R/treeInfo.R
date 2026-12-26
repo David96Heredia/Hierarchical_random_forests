@@ -66,6 +66,9 @@ treeInfo <- function(object, tree = 1) {
     stop("Error: Invalid class of input object.")
   }
   forest <- object$forest
+  if (isTRUE(forest$hierarchical.projected.splitting)) {
+    stop("Error: treeInfo is not available for projected hierarchical forests.")
+  }
   if (is.null(forest)) {
     stop("Error: No saved forest in ranger object. Please set write.forest to TRUE when calling ranger.")
   }
