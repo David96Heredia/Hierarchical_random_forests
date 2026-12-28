@@ -1,0 +1,55 @@
+name: Test dependent Benard models
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Quick smoke test or full run with 10 repeats
+        type: choice
+        required: true
+        default: full
+        options:
+          - quick
+          - full
+
+permissions:
+  contents: read
+
+jobs:
+  run-dependent-benard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install R dependencies
+        run: |
+          install.packages(c("devtools", "ggplot2", "RcppEigen"))
+        shell: Rscript {0}
+
+      - name: Run dependent Benard model comparison
+        working-directory: ${{ github.workspace }}
+        env:
+          HRF_BATCH: all_ed_sizes
+          HRF_RESULTS_ROOT: ${{ github.workspace }}/ci-results
+          HRF_REPEATS: ${{ inputs.profile == 'quick' && '1' || '10' }}
+          HRF_EDSIZES: "40,80,120,320,640,1280"
+          HRF_N_TEST: ${{ inputs.profile == 'quick' && '100' || '400' }}
+          HRF_NUM_TREES: ${{ inputs.profile == 'quick' && '20' || '100' }}
+          HRF_MC_SIZE: ${{ inputs.profile == 'quick' && '50000' || '2000000' }}
+        run: Rscript --vanilla dependent_benard_model.R
+
+      - name: Upload dependent Benard results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependent-benard-${{ inputs.profile }}-${{ github.run_id }}
+          path: ci-results/dependent_benard_model/all_ed_sizes/
+          if-no-files-found: warn
+          retention-days: 30

@@ -13,3 +13,4 @@
 !/test_g_sobol.R
 !/three_regime_shared_x1.R
 !/test_ad_hoc_1.R
+!/dependent_benard_model.R

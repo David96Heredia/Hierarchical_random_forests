@@ -39,4 +39,9 @@ profile runs 10 repeats; use the quick profile for a one-repeat smoke test.
 Each run uploads its plots and result tables plus the four method fits from the
 last repeat at each EDsize as a separate artifact.
 
+The **Test g-Sobol models** and **Test dependent Benard models** workflows run
+the same four-method comparison across each script's sample sizes, with a
+10-repeat full profile and one-repeat quick profile. Each workflow uploads its
+plots, CSV results, and final-repeat fits per EDsize as an artifact.
+
 The package declares GPL-3; the C++ core retains its upstream MIT notices.

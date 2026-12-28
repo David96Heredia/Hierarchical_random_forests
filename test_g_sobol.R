@@ -159,6 +159,22 @@ fit_hierarchical_model <- function(data, seed, M = num_trees,
   )
 }
 
+fit_projected_hierarchical_model <- function(data, seed, M = num_trees,
+                                             importance = "sobolMDA") {
+  ranger(
+    y ~ ., data = data, num.trees = M,
+    importance = importance,
+    activation.var = "Z",
+    always.split.variables = "Z",
+    hierarchical.variable.groups = list(
+      "1" = vars_1,
+      "2" = vars_2
+    ),
+    hierarchical.projected.splitting = TRUE,
+    seed = seed, num.threads = 1, verbose = FALSE
+  )
+}
+
 compute_hierarchical_z_per_tree_permutation_mda <- function(data, seed, M = num_trees) {
   z_importance <- numeric(M)
   
@@ -225,9 +241,9 @@ indiv_Stot <- setNames(sj$T$original, colnames(X1_mat))
 # CONVERGENCE (NMSE + MDA)
 # ==============================================================================
 
-n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "30"))
+n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "10"))
 EDsizes <- as.integer(strsplit(
-  Sys.getenv("HRF_EDSIZES", "20,40,80,120,320,640,1280,2560"),
+  Sys.getenv("HRF_EDSIZES", "20,40,80,120,320,640,1280"),
   ",", fixed = TRUE
 )[[1]])
 n_test <- as.integer(Sys.getenv("HRF_N_TEST", "400"))
@@ -251,6 +267,9 @@ mda_results <- data.frame(
   stringsAsFactors = FALSE
 )
 
+last_fits_by_edsize <- list()
+last_fit_repeats_by_edsize <- integer()
+
 for (n_train in EDsizes) {
   cat("Current EDsize:", n_train, "\n")
   for (i in seq_len(n_repeats)) {
@@ -268,51 +287,57 @@ for (n_train in EDsizes) {
     
     model_seed <- 3000 + i
     
-    # Classical baseline on complete data (before removing NAs)
-    classical_complete_sobol_fit <- fit_classical_model(
-      train_complete, seed = model_seed, importance = "sobolMDA"
-    )
-    classical_complete_perm_fit <- fit_classical_model(
-      train_complete, seed = model_seed, importance = "permutation"
-    )
-    
-    # Classical baseline with bootstrap imputation before MDA
-    classical_boot_fit <- fit_classical_model(
+    # Previous alternatives: complete-data and permutation-MDA baselines.
+    # classical_complete_sobol_fit <- fit_classical_model(
+    #   train_complete, seed = model_seed, importance = "sobolMDA"
+    # )
+    # classical_complete_perm_fit <- fit_classical_model(
+    #   train_complete, seed = model_seed, importance = "permutation"
+    # )
+    # classical_perm_fit <- fit_classical_model(
+    #   train_boot_imp, seed = model_seed, importance = "permutation"
+    # )
+    classical_proj_boot_fit <- fit_classical_model(
       train_boot_imp, seed = model_seed, importance = "sobolMDA"
     )
-    classical_perm_fit <- fit_classical_model(
-      train_boot_imp, seed = model_seed, importance = "permutation"
-    )
     
-    # Hierarchical Sobol-MDA with per-tree OOB imputation
-    hier_oob_imputed_fit <- fit_hierarchical_model(
-      train_with_nas, seed = model_seed, importance = "sobolMDA_oob_imputed"
+    # Previous alternative: hierarchical Sobol-MDA with per-tree OOB imputation.
+    # hier_oob_imputed_fit <- fit_hierarchical_model(
+    #   train_with_nas, seed = model_seed, importance = "sobolMDA_oob_imputed"
+    # )
+    hier_proj_boot_fit <- fit_hierarchical_model(
+      train_boot_imp, seed = model_seed, importance = "sobolMDA"
     )
     # hier_lookahead_fit <- fit_hierarchical_model(
     #   train_with_nas, seed = model_seed, M = M_lookahead,
     #   importance = "sobolMDA_oob_imputed",
     #   split_lookahead = TRUE
     # )
-    z_per_tree_perm_mda <- compute_hierarchical_z_per_tree_permutation_mda(
-      train_with_nas, seed = model_seed
-    )
-    
-    # Separate classical forests with Sobol-MDA
-    separate_proj_fit <- fit_separate_classical_models(
+    hier_projected_fit <- fit_projected_hierarchical_model(
       train_with_nas, seed = model_seed, importance = "sobolMDA"
     )
     
+    separate_fit <- fit_separate_classical_models(
+      train_with_nas, seed = model_seed, importance = "sobolMDA"
+    )
+    last_fits <- list(
+      classical_proj_boot_fit = classical_proj_boot_fit,
+      hier_proj_boot_fit = hier_proj_boot_fit,
+      hier_projected_fit = hier_projected_fit,
+      separate_fit = separate_fit
+    )
+    
     predictions <- list(
-      "Classical (complete)" =
-        predict(classical_complete_sobol_fit, data = test_complete)$predictions,
-      "Classical (boot imp.)" =
-        predict(classical_boot_fit, data = test_boot_imp)$predictions,
-      "Hierarchical (sobolMDA_oob_imputed)" =
-        predict(hier_oob_imputed_fit, data = test_with_nas)$predictions,
+      "Classical (bootstrap imputed)" =
+        predict(classical_proj_boot_fit, data = test_boot_imp)$predictions,
+      "Hierarchical (bootstrap imputed)" =
+        predict(hier_proj_boot_fit, data = test_boot_imp)$predictions,
+      "Hierarchical (projected)" =
+        predict(hier_projected_fit, data = test_with_nas)$predictions,
       # "Hierarchical (lookahead)" =
       #   predict(hier_lookahead_fit, data = test_with_nas)$predictions,
-      "Separate forests (Sobol-MDA)" =
-        predict_separate_classical_models(separate_proj_fit, test_with_nas)
+      "Separate forests" =
+        predict_separate_classical_models(separate_fit, test_with_nas)
     )
     
     results <- rbind(results, data.frame(
@@ -323,22 +348,17 @@ for (n_train in EDsizes) {
       stringsAsFactors = FALSE
     ))
     
-    var_y_train <- var(train_complete$y)
     sobol_oob_list <- list(
-      "Classical (complete, Sobol-MDA)" =
-        classical_complete_sobol_fit$variable.importance[vars],
-      "Classical (complete, perm. MDA)" =
-        classical_complete_perm_fit$variable.importance[vars] / (2 * var_y_train),
-      "Classical (boot imp., Sobol-MDA)" =
-        classical_boot_fit$variable.importance[vars],
-      "Classical (boot imp., perm. MDA)" =
-        classical_perm_fit$variable.importance[vars] / (2 * var_y_train),
-      "Hierarchical (sobolMDA_oob_imputed)" =
-        hier_oob_imputed_fit$variable.importance[vars],
+      "Classical (bootstrap imputed)" =
+        classical_proj_boot_fit$variable.importance[vars],
+      "Hierarchical (bootstrap imputed)" =
+        hier_proj_boot_fit$variable.importance[vars],
+      "Hierarchical (projected)" =
+        hier_projected_fit$variable.importance[vars],
       # "Hierarchical (lookahead, sobolMDA_oob_imputed)" =
       #   hier_lookahead_fit$variable.importance[vars],
-      "Separate forests (Sobol-MDA)" =
-        extract_separate_oob_mda(separate_proj_fit, train_with_nas, vars)
+      "Separate forests" =
+        extract_separate_oob_mda(separate_fit, train_with_nas, vars)
     )
     
     for (m_name in names(sobol_oob_list)) {
@@ -354,18 +374,14 @@ for (n_train in EDsizes) {
       ))
     }
     
-    mda_results <- rbind(mda_results, data.frame(
-      EDsize    = n_train,
-      Repeat    = i,
-      Model     = "Hierarchical (per-tree impute, Z permutation MDA)",
-      Variable  = "Z",
-      S_hat_OOB = z_per_tree_perm_mda / (2 * var_y_train),
-      stringsAsFactors = FALSE
-    ))
   }
+  last_fits_by_edsize[[as.character(n_train)]] <- last_fits
+  last_fit_repeats_by_edsize[as.character(n_train)] <- n_repeats
 }
 
-out_dir <- file.path(results_root, "g_sobol_model")
+batch_name <- Sys.getenv("HRF_BATCH", "all_ed_sizes")
+result_tag <- paste0(batch_name, "_repeats_1_", n_repeats)
+out_dir <- file.path(results_root, "g_sobol_model", batch_name)
 if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
 
 # ==============================================================================
@@ -375,7 +391,7 @@ if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
 graphics.off()
 plot_nmse_convergence(results, n_repeats, plot_title_nmse)
 
-pdf_nmse_file <- file.path(out_dir, paste0("nmse_convergence_g_sobol_model_NAimp", tag_suffix, tag_suffix2, ".pdf"))
+pdf_nmse_file <- file.path(out_dir, paste0("nmse_convergence_", result_tag, ".pdf"))
 pdf(file = pdf_nmse_file, width = 9, height = 6)
 tryCatch(
   plot_nmse_convergence(results, n_repeats, plot_title_nmse),
@@ -388,19 +404,7 @@ tryCatch(
 
 graphics.off()
 
-plot_sobol_convergence(
-  mda_results, indiv_Stot, n_repeats,
-  "Total Sobol index convergence",
-  include_models = c("Classical (complete, Sobol-MDA)","Classical (complete, perm. MDA)","Hierarchical (sobolMDA_oob_imputed)",
-                     "Hierarchical (per-tree impute, Z permutation MDA)")
-)
-
-plot_sobol_convergence(
-  mda_results, indiv_Stot, n_repeats,
-  "Total Sobol index convergence"
-)
-
-pdf_sobol_file <- file.path(out_dir, paste0("sobol_convergence_g_sobol_model_NAimp", tag_suffix, tag_suffix2, ".pdf"))
+pdf_sobol_file <- file.path(out_dir, paste0("sobol_convergence_", result_tag, ".pdf"))
 pdf(file = pdf_sobol_file, width = 12, height = 6.5)
 plot_sobol_convergence(
   mda_results, indiv_Stot, n_repeats,
@@ -412,12 +416,18 @@ dev.off()
 # First split proportions
 # ==============================================================================
 
-split_proportions(hier_oob_imputed_fit, splits = 1:5)
-split_proportions(classical_boot_fit, splits = 1:5)
-split_proportions(classical_complete_sobol_fit, splits = 1:5)
+split_proportions(hier_proj_boot_fit, splits = 1:5)
+split_proportions(hier_projected_fit, splits = 1:5)
+split_proportions(classical_proj_boot_fit, splits = 1:5)
 
 # ==============================================================================
 # Save and load
 # ==============================================================================
 
-save.image(file = file.path(out_dir, paste0("g_sobol_model_NAimp", tag_suffix , tag_suffix2, ".RData")))
+write.csv(results, file.path(out_dir, paste0("nmse_results_", result_tag, ".csv")),
+          row.names = FALSE)
+write.csv(mda_results, file.path(out_dir, paste0("sobol_mda_results_", result_tag, ".csv")),
+          row.names = FALSE)
+save(results, mda_results, indiv_Stot, EDsizes, n_repeats, n_test, num_trees, N_mc,
+     last_fits_by_edsize, last_fit_repeats_by_edsize,
+     file = file.path(out_dir, paste0("g_sobol_model_", result_tag, ".RData")))
