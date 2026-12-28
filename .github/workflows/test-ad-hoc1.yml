@@ -59,7 +59,7 @@ jobs:
           HRF_RESULTS_ROOT: ${{ github.workspace }}/ci-results
           HRF_REPEATS: ${{ inputs.profile == 'quick' && '1' || '10' }}
           HRF_REPEAT_START: ${{ inputs.repeat_batch == 'repeats_1_10' && '1' || inputs.repeat_batch == 'repeats_11_20' && '11' || '21' }}
-          HRF_EDSIZES: ${{ inputs.sample_batch == 'small' && '20,40,80' || inputs.sample_batch == 'medium' && '120,320' || inputs.sample_batch == 'large' && '640' || '1240' }}
+          HRF_EDSIZES: ${{ inputs.sample_batch == 'small' && '20,40,80' || inputs.sample_batch == 'medium' && '120,320' || inputs.sample_batch == 'large' && '640' || '1280' }}
           HRF_N_TEST: ${{ inputs.profile == 'quick' && '100' || '400' }}
           HRF_NUM_TREES: ${{ inputs.profile == 'quick' && '20' || '100' }}
           HRF_MC_SIZE: ${{ inputs.profile == 'quick' && '50000' || '1000000' }}

@@ -194,7 +194,7 @@ n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "30"))
 repeat_start <- as.integer(Sys.getenv("HRF_REPEAT_START", "1"))
 repeat_ids <- seq.int(repeat_start, length.out = n_repeats)
 EDsizes <- as.integer(strsplit(
-  Sys.getenv("HRF_EDSIZES", "20,40,80,120,320,640,1240"),
+  Sys.getenv("HRF_EDSIZES", "20,40,80,120,320,640,1280"),
   ",", fixed = TRUE
 )[[1]])
 n_test <- as.integer(Sys.getenv("HRF_N_TEST", "400"))
