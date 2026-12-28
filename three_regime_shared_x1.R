@@ -360,7 +360,7 @@ for (n_train in EDsizes) {
     hier_proj_boot_fit <- fit_hierarchical_model(
       train_boot_imp, seed = model_seed, importance = "sobolMDA"
     )
-    hier_projected_fit <- fit_projected_hierarchical_model(
+    hier_projected_fit <- fit_projected_hierarchical_model( # importance is sobolMDA by default
       train_with_nas, seed = model_seed
     )
     separate_proj_fit <- fit_separate_classical_models(
@@ -444,6 +444,7 @@ dev.off()
 # ==============================================================================
 
 split_proportions(hier_projected_fit, splits = 1:11)
+split_proportions(hier_proj_boot_fit, splits = 1:11)
 split_proportions(classical_proj_boot_fit, splits = 1:11)
 
 # ==============================================================================
