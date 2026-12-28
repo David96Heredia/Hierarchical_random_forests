@@ -34,10 +34,8 @@ available as the `hierarchical-analysis-results` workflow artifact.
 
 The **Test ad-hoc model 1** workflow compares the classical and hierarchical
 bootstrap-imputed fits, the projected hierarchical fit, and separate
-regime-specific forests. Run it by sample-size batch (`small`, `medium`,
-`large`, or `largest`) and repeat batch (`1-10`, `11-20`, or `21-30`) so the
-full experiment can be split into smaller workflow runs; each run uploads its
-own results artifact. Use the quick profile to smoke-test the selected batch
-before running it with the full repeat count.
+regime-specific forests across all sample sizes (20 through 1280). The full
+profile runs 10 repeats; use the quick profile for a one-repeat smoke test.
+Each run uploads its plots and result tables as a separate artifact.
 
 The package declares GPL-3; the C++ core retains its upstream MIT notices.

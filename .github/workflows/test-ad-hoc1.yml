@@ -3,33 +3,14 @@ name: Test ad-hoc model 1
 on:
   workflow_dispatch:
     inputs:
-      sample_batch:
-        description: Sample sizes for this run; run batches separately to stay within the runner limit
-        type: choice
-        required: true
-        default: small
-        options:
-          - small
-          - medium
-          - large
-          - largest
       profile:
-        description: Quick smoke test or full repeat count
+        description: Quick smoke test or full run with 10 repeats
         type: choice
         required: true
-        default: quick
+        default: full
         options:
           - quick
           - full
-      repeat_batch:
-        description: Full runs use 10 repeats per batch; repeat batches can run separately
-        type: choice
-        required: true
-        default: repeats_1_10
-        options:
-          - repeats_1_10
-          - repeats_11_20
-          - repeats_21_30
 
 permissions:
   contents: read
@@ -52,14 +33,13 @@ jobs:
           install.packages(c("devtools", "ggplot2", "sensitivity", "RcppEigen"))
         shell: Rscript {0}
 
-      - name: Run selected sample-size batch
+      - name: Run all sample sizes
         working-directory: ${{ github.workspace }}
         env:
-          HRF_BATCH: ${{ inputs.sample_batch }}
+          HRF_BATCH: all_ed_sizes
           HRF_RESULTS_ROOT: ${{ github.workspace }}/ci-results
           HRF_REPEATS: ${{ inputs.profile == 'quick' && '1' || '10' }}
-          HRF_REPEAT_START: ${{ inputs.repeat_batch == 'repeats_1_10' && '1' || inputs.repeat_batch == 'repeats_11_20' && '11' || '21' }}
-          HRF_EDSIZES: ${{ inputs.sample_batch == 'small' && '20,40,80' || inputs.sample_batch == 'medium' && '120,320' || inputs.sample_batch == 'large' && '640' || '1280' }}
+          HRF_EDSIZES: "20,40,80,120,320,640,1280"
           HRF_N_TEST: ${{ inputs.profile == 'quick' && '100' || '400' }}
           HRF_NUM_TREES: ${{ inputs.profile == 'quick' && '20' || '100' }}
           HRF_MC_SIZE: ${{ inputs.profile == 'quick' && '50000' || '1000000' }}
@@ -69,7 +49,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ad-hoc-model-1-${{ inputs.sample_batch }}-${{ github.run_id }}
-          path: ci-results/ad_hoc_model_1/${{ inputs.sample_batch }}/
+          name: ad-hoc-model-1-${{ inputs.profile }}-${{ github.run_id }}
+          path: ci-results/ad_hoc_model_1/all_ed_sizes/
           if-no-files-found: warn
           retention-days: 30

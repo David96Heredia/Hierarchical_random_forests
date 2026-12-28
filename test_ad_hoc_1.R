@@ -190,9 +190,8 @@ indiv_Stot <- setNames(sj$T$original, colnames(X1_mat))
 # CONVERGENCE (NMSE + MDA)
 # ==============================================================================
 
-n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "30"))
-repeat_start <- as.integer(Sys.getenv("HRF_REPEAT_START", "1"))
-repeat_ids <- seq.int(repeat_start, length.out = n_repeats)
+n_repeats <- as.integer(Sys.getenv("HRF_REPEATS", "10"))
+repeat_ids <- seq_len(n_repeats)
 EDsizes <- as.integer(strsplit(
   Sys.getenv("HRF_EDSIZES", "20,40,80,120,320,640,1280"),
   ",", fixed = TRUE
