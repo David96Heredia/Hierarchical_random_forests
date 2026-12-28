@@ -263,6 +263,14 @@ for (n_train in EDsizes) {
     separate_fit <- fit_separate_classical_models(
       train_with_nas, seed = model_seed, importance = "sobolMDA"
     )
+    last_fits <- list(
+      classical_proj_boot_fit = classical_proj_boot_fit,
+      hier_proj_boot_fit = hier_proj_boot_fit,
+      hier_projected_fit = hier_projected_fit,
+      separate_fit = separate_fit
+    )
+    last_fit_edsize <- n_train
+    last_fit_repeat <- i
     
     predictions <- list(
       "Classical (bootstrap imputed)" =
@@ -374,5 +382,5 @@ write.csv(results, file.path(out_dir, paste0("nmse_results_", result_tag, ".csv"
 write.csv(mda_results, file.path(out_dir, paste0("sobol_mda_results_", result_tag, ".csv")),
           row.names = FALSE)
 save(results, mda_results, indiv_Stot, EDsizes, n_repeats, repeat_ids,
-     n_test, num_trees, N_mc,
+     n_test, num_trees, N_mc, last_fits, last_fit_edsize, last_fit_repeat,
      file = file.path(out_dir, paste0("ad_hoc_model_1_", result_tag, ".RData")))

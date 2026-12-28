@@ -36,6 +36,7 @@ The **Test ad-hoc model 1** workflow compares the classical and hierarchical
 bootstrap-imputed fits, the projected hierarchical fit, and separate
 regime-specific forests across all sample sizes (20 through 1280). The full
 profile runs 10 repeats; use the quick profile for a one-repeat smoke test.
-Each run uploads its plots and result tables as a separate artifact.
+Each run uploads its plots and result tables plus the final fitted model from
+each method (the last EDsize/repeat) as a separate artifact.
 
 The package declares GPL-3; the C++ core retains its upstream MIT notices.
