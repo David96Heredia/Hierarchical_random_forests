@@ -216,6 +216,9 @@ mda_results <- data.frame(
   stringsAsFactors = FALSE
 )
 
+last_fits_by_edsize <- list()
+last_fit_repeats_by_edsize <- integer()
+
 for (n_train in EDsizes) {
   cat("Current EDsize:", n_train, "\n")
   for (i in repeat_ids) {
@@ -269,8 +272,6 @@ for (n_train in EDsizes) {
       hier_projected_fit = hier_projected_fit,
       separate_fit = separate_fit
     )
-    last_fit_edsize <- n_train
-    last_fit_repeat <- i
     
     predictions <- list(
       "Classical (bootstrap imputed)" =
@@ -336,6 +337,8 @@ for (n_train in EDsizes) {
     #   stringsAsFactors = FALSE
     # ))
   }
+  last_fits_by_edsize[[as.character(n_train)]] <- last_fits
+  last_fit_repeats_by_edsize[as.character(n_train)] <- tail(repeat_ids, 1)
 }
 
 batch_name <- Sys.getenv("HRF_BATCH", "all")
@@ -382,5 +385,5 @@ write.csv(results, file.path(out_dir, paste0("nmse_results_", result_tag, ".csv"
 write.csv(mda_results, file.path(out_dir, paste0("sobol_mda_results_", result_tag, ".csv")),
           row.names = FALSE)
 save(results, mda_results, indiv_Stot, EDsizes, n_repeats, repeat_ids,
-     n_test, num_trees, N_mc, last_fits, last_fit_edsize, last_fit_repeat,
+     n_test, num_trees, N_mc, last_fits_by_edsize, last_fit_repeats_by_edsize,
      file = file.path(out_dir, paste0("ad_hoc_model_1_", result_tag, ".RData")))
